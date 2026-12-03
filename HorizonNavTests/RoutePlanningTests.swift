@@ -18,6 +18,14 @@ private func northRoute(meters: Double = 2000, longitude: Double = -0.1, time: T
                        advisories: [], source: .online("test"))
 }
 
+private extension MKMapItem {
+    static func named(_ name: String, at c: CLLocationCoordinate2D) -> MKMapItem {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: c))
+        item.name = name
+        return item
+    }
+}
+
 private func request(_ to: CLLocationCoordinate2D = .init(latitude: 51.51, longitude: -0.1)) -> RouteRequest {
     RouteRequest(origin: .init(latitude: 51.5, longitude: -0.12), destination: MKMapItem(placemark: MKPlacemark(coordinate: to)), heading: 90)
 }
@@ -185,6 +193,48 @@ struct RouteChangeRequestTests {
         #expect(route.coordinates(from: route.vignetteSections[0].start, to: route.vignetteSections[0].end).count >= 2)
     }
 
+    @Test func tomtomAvoidsVignettesAndZonesThenTriesWithout() throws {
+        var r = request()
+        r.avoidVignettes = true
+        r.avoidLowEmissionZones = true
+        let attempts = TomTomRoutingProvider.attempts(for: r, key: "KEY")
+        #expect(attempts.count == 7)
+        #expect(attempts.dropLast().allSatisfy { $0.avoidsRestrictions && $0.url.absoluteString.contains("avoid=lowEmissionZones") })
+        #expect(attempts[0].asksTolls && !attempts[1].asksTolls)
+        let json = try JSONSerialization.jsonObject(with: try #require(attempts[0].body)) as! [String: Any]
+        let countries = try #require(json["avoidVignette"] as? [String])
+        #expect(countries.contains("AUT") && countries.contains("CHE") && countries.allSatisfy { $0.count == 3 })
+        #expect(json["allowVignette"] == nil && json["avoidAreas"] == nil)
+        // Should TomTom refuse them, the full request without them comes last, and its routes do not count as avoiding.
+        let plain = try #require(attempts.last)
+        #expect(!plain.avoidsRestrictions && plain.asksTolls && plain.body == nil)
+        #expect(!plain.url.absoluteString.contains("avoid=") && plain.url.absoluteString.contains("sectionType=tollVignette"))
+        // With a road avoided too, both go in the body.
+        r.avoid = [try #require(RouteAvoidance.piece(around: 500, on: northRoute(), name: "A"))]
+        let both = try JSONSerialization.jsonObject(with: try #require(TomTomRoutingProvider.avoidBody(for: r))) as! [String: Any]
+        #expect(both["avoidAreas"] != nil && both["avoidVignette"] != nil)
+        // Settings off: as before.
+        #expect(TomTomRoutingProvider.attempts(for: request(), key: "KEY").count == 6)
+        #expect(!TomTomRoutingProvider.attemptURLs(for: request(), key: "KEY")[0].absoluteString.contains("avoid="))
+    }
+
+    @Test func avoidSettingsSayWhatARouteMayStillUse() {
+        var route = northRoute()
+        #expect(RouteRestrictions.avoidanceNotes(route, avoidVignettes: false, avoidLowEmissionZones: false).isEmpty)
+        // A service that could not be asked (Apple Maps, Mapbox, offline) or refused.
+        let unknown = RouteRestrictions.avoidanceNotes(route, avoidVignettes: true, avoidLowEmissionZones: true)
+        #expect(unknown.count == 2 && unknown.allSatisfy { $0.contains("could not be avoided") })
+        route.avoidsVignettes = true
+        route.avoidsLowEmissionZones = true
+        #expect(RouteRestrictions.avoidanceNotes(route, avoidVignettes: true, avoidLowEmissionZones: true).isEmpty)
+        // TomTom found no way round.
+        route.vignetteSections = [RouteSection(start: 0, end: 500, country: "AUT")]
+        route.lowEmissionSections = [RouteSection(start: 600, end: 900)]
+        let still = RouteRestrictions.avoidanceNotes(route, avoidVignettes: true, avoidLowEmissionZones: true)
+        #expect(still.count == 2 && still[0].hasPrefix("Still needs a vignette") && still[1].hasPrefix("Still enters a low-emission zone"))
+        #expect(RouteRestrictions.alpha2("AUT") == "AT" && RouteRestrictions.vignetteCountriesToAvoid.contains("SVN"))
+    }
+
     @Test func mapboxTakesStopsAndExcludedPoints() throws {
         var r = request()
         r.via = [.init(latitude: 51.505, longitude: -0.11)]
@@ -276,6 +326,39 @@ struct ArrivalTests {
         #expect(places[0].building?.latitude == 51.50758)
         #expect(places[0].mapItem is EntrancePlaceItem)
         #expect(places[1].building == nil)
+    }
+
+    @Test func mappedEntranceIsTheMainOneWithinReach() throws {
+        let place = CLLocationCoordinate2D(latitude: 51.50758, longitude: -0.09934)
+        // The private main entrance and the one 270 m away are left out; the main one wins over a nearer plain one.
+        let entrance = try #require(try MappedEntrance.parse(try fixture("overpass-entrances"), place: place))
+        #expect(entrance.latitude == 51.50808)
+        let plain = Data(#"{"elements":[{"type":"node","lat":51.50800,"lon":-0.09934,"tags":{"entrance":"yes"}},{"type":"node","lat":51.50778,"lon":-0.09934,"tags":{"entrance":"yes"}}]}"#.utf8)
+        #expect(try MappedEntrance.parse(plain, place: place)?.latitude == 51.50778)
+        // A main entrance on the place itself means there is no separate one to drive to.
+        let onIt = Data(#"{"elements":[{"type":"node","lat":51.50759,"lon":-0.09934,"tags":{"entrance":"main"}},{"type":"node","lat":51.50778,"lon":-0.09934,"tags":{"entrance":"yes"}}]}"#.utf8)
+        #expect(try MappedEntrance.parse(onIt, place: place) == nil)
+        #expect(throws: ProviderError.self) { try MappedEntrance.parse(Data(#"{"remark":"runtime error: timed out","elements":[]}"#.utf8), place: place) }
+        #expect(MappedEntrance.query(near: place) == #"[out:json][timeout:5];node(around:120,51.50758,-0.09934)["entrance"~"^(main|yes)$"];out tags 40;"#)
+
+        let found = MappedEntrance.item(MKMapItem.named("Tate Modern", at: place), entrance: entrance)
+        #expect(found.name == "Tate Modern")
+        #expect(found.placemark.coordinate.latitude == 51.50808)
+        #expect(found.building.latitude == 51.50758)
+    }
+
+    @Test func entrancesAreLookedUpForPlacesNotAddresses() {
+        let at = CLLocationCoordinate2D(latitude: 51.5, longitude: -0.1)
+        let museum = MKMapItem.named("Science Museum", at: at)
+        museum.pointOfInterestCategory = .museum
+        #expect(MappedEntrance.shouldLook(for: museum))
+        #expect(MappedEntrance.shouldLook(for: MKMapItem.named("Tate Modern", at: at)))
+        #expect(!MappedEntrance.shouldLook(for: MKMapItem.named("10 Downing Street", at: at)))
+        #expect(!MappedEntrance.shouldLook(for: MKMapItem.named("Downing Street 10, London", at: at)))
+        #expect(!MappedEntrance.shouldLook(for: MKMapItem.named("Bankside Car Park", at: at)))
+        #expect(!MappedEntrance.shouldLook(for: ParkingSpot(name: "Q-Park", coordinate: at, details: "", distance: 100, hasMappedEntrance: true).mapItem))
+        let entrance = FoundPlace(name: "Tate Modern", subtitle: "", coordinate: at, building: at).mapItem
+        #expect(!MappedEntrance.shouldLook(for: entrance))
     }
 
     @Test func parkingFromOpenStreetMapWithVehicleEntrances() throws {

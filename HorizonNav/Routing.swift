@@ -55,6 +55,9 @@ struct RouteOption: Identifiable, Equatable {
     var vignetteSections: [RouteSection] = []
     /// Stretches inside a low-emission zone (TomTom only).
     var lowEmissionSections: [RouteSection] = []
+    /// The service was asked to keep off vignette roads, or out of low-emission zones, and took the request (TomTom only).
+    var avoidsVignettes = false
+    var avoidsLowEmissionZones = false
 
     var length: CLLocationDistance { cumulative.last ?? 0 }
 
@@ -97,6 +100,10 @@ struct RouteRequest {
     var via: [CLLocationCoordinate2D] = []
     /// Roads the driver asked to avoid for this trip. Apple Maps cannot avoid a road, so callers check the result.
     var avoid: [AvoidedRoad] = []
+    /// Keep off motorways that need a vignette, and out of low-emission zones (Settings). Only TomTom can; its routes say
+    /// whether it did (`avoidsVignettes`, `avoidsLowEmissionZones`).
+    var avoidVignettes = false
+    var avoidLowEmissionZones = false
 }
 
 /// The injectable routing boundary. Online it is TomTom, Mapbox or Apple Maps; offline it is the on-device

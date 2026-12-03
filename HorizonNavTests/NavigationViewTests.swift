@@ -187,6 +187,76 @@ struct LaneSignTests {
     }
 }
 
+struct LaneHighlightTests {
+    private func lanes(_ follow: [Bool]) -> LaneSection {
+        LaneSection(start: 0, end: 100, lanes: follow.map { Lane(directions: ["STRAIGHT"], follow: $0 ? "STRAIGHT" : nil) })
+    }
+
+    /// Metres south and east of `a` to `b`.
+    private func shift(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> (south: Double, east: Double) {
+        ((a.latitude - b.latitude) * 111_320, (b.longitude - a.longitude) * 111_320 * cos(a.latitude * .pi / 180))
+    }
+
+    @Test func middleOfTheLanesToUseFromTheMiddleOfTheRoad() {
+        // Lanes count from the left: the right two of four sit one lane right of the middle.
+        #expect(LaneHighlight.laneOffset(lanes([false, false, true, true]), maneuver: .keepRight) == 1)
+        #expect(LaneHighlight.laneOffset(lanes([true, false, false]), maneuver: .keepLeft) == -1)
+        #expect(LaneHighlight.laneOffset(lanes([false, true, false]), maneuver: .straight) == 0)
+        // Without follow arrows, the lanes whose arrows lead the way.
+        let arrows = LaneSection(start: 0, end: 100, lanes: [Lane(directions: ["LEFT"], follow: nil), Lane(directions: ["STRAIGHT"], follow: nil),
+                                                               Lane(directions: ["STRAIGHT"], follow: nil)])
+        #expect(LaneHighlight.laneOffset(arrows, maneuver: .keepLeft) == -1)
+        // Lanes apart, every lane, or a single lane: nothing to draw.
+        #expect(LaneHighlight.laneOffset(lanes([true, false, true]), maneuver: .straight) == nil)
+        #expect(LaneHighlight.laneOffset(lanes([true, true]), maneuver: .straight) == nil)
+        #expect(LaneHighlight.laneOffset(lanes([true]), maneuver: .straight) == nil)
+    }
+
+    @Test func lineMovesToTheRightOfTheWayItRuns() throws {
+        let east = (0...4).map { CLLocationCoordinate2D(latitude: start.latitude, longitude: start.longitude + Double($0) * 50 / metersPerDegreeLon) }
+        for (a, b) in zip(east, LaneHighlight.offset(east, by: 3.5)) {
+            let s = shift(a, b)
+            #expect(abs(s.south - 3.5) < 0.05 && abs(s.east) < 0.05)
+        }
+        let north = (0...4).map { CLLocationCoordinate2D(latitude: start.latitude + Double($0) * 50 / 111_320, longitude: start.longitude) }
+        for (a, b) in zip(north, LaneHighlight.offset(north, by: 3.5)) {
+            let s = shift(a, b)
+            #expect(abs(s.east - 3.5) < 0.05 && abs(s.south) < 0.05)
+        }
+        // A negative offset is to the left: west of a road heading north.
+        let left = LaneHighlight.offset(north, by: -7)
+        #expect(abs(shift(north[2], left[2]).east + 7) < 0.05)
+        #expect(LaneHighlight.offset(north, by: 0).map(\.longitude) == north.map(\.longitude))
+    }
+
+    @Test func aBendKeepsTheSameDistanceFromBothSides() {
+        // East for 100 m, then left onto a road north: the right side is the outside of the bend.
+        let corner = CLLocationCoordinate2D(latitude: start.latitude, longitude: start.longitude + 100 / metersPerDegreeLon)
+        let line = [start, corner, CLLocationCoordinate2D(latitude: corner.latitude + 100 / 111_320, longitude: corner.longitude)]
+        let moved = LaneHighlight.offset(line, by: 3.5)
+        let s = shift(corner, moved[1])
+        #expect(abs(s.south - 3.5) < 0.05 && abs(s.east - 3.5) < 0.05)
+        #expect(abs(shift(line[0], moved[0]).south - 3.5) < 0.05)
+        #expect(abs(shift(line[2], moved[2]).east - 3.5) < 0.05)
+    }
+
+    @Test func drawnBeforeTheJunctionOnFastRoadsOnly() throws {
+        var r = route(lanes: true)
+        // A slow road: the lane sign only.
+        #expect(LaneHighlight.ahead(route: r, update: update(r, progress: 300)) == nil)
+        r.steps[0].exitNumber = "12"
+        let band = try #require(LaneHighlight.ahead(route: r, update: update(r, progress: 300)))
+        // Right lane of two: half a lane right of the east-bound line, from the start of its lanes up to the junction.
+        #expect(band.coordinates.allSatisfy { abs(($0.latitude - start.latitude) * 111_320 + 1.75) < 0.05 })
+        #expect(abs(RouteGeometry.distance(band.coordinates.last!, r.coordinates[10]) - 1.75) < 0.05)
+        #expect(abs(RouteGeometry.distance(band.coordinates.first!, RouteAvoidance.point(at: 300, on: r)) - 1.75) < 0.05)
+        // The same band while the car drives on, so the maps do not redraw it.
+        #expect(LaneHighlight.ahead(route: r, update: update(r, progress: 350)) == band)
+        #expect(LaneHighlight.ahead(route: r, update: update(r, progress: 490)) == nil)
+        #expect(MapMarkImages.entrance.size.width > 10)
+    }
+}
+
 struct JunctionPreviewTests {
     @Test func drivesFromBeforeTheJunctionToJustAfterIt() throws {
         let r = route()

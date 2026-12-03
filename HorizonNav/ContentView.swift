@@ -94,13 +94,14 @@ struct ContentView: View {
         case .openstreetmap:
             OpenMap(routes: store.routeOptions, selected: store.selectedRouteIndex, following: store.phase == .guiding,
                     camera: guidanceMap.camera, overview: guidanceMap.overview, overviewFit: guidanceMap.overviewFit,
-                    marks: guidanceMap.marks, buildings3D: buildings3D,
+                    marks: guidanceMap.marks, laneHighlight: guidanceMap.laneHighlight, buildings3D: buildings3D,
                     onUserMove: { guidanceMap.userMovedMap() })
         case .mapbox:
             if let token = mapboxToken {
                 MapboxPhoneMap(token: token, routes: store.routeOptions, selected: store.selectedRouteIndex,
                                following: store.phase == .guiding, camera: guidanceMap.camera, overview: guidanceMap.overview,
-                               overviewFit: guidanceMap.overviewFit, marks: guidanceMap.marks, buildings3D: buildings3D,
+                               overviewFit: guidanceMap.overviewFit, marks: guidanceMap.marks, laneHighlight: guidanceMap.laneHighlight,
+                               buildings3D: buildings3D,
                                vehicle: store.vehiclePose, vehicleScale: vehicleScale, recenter: mapboxRecenter,
                                onUserMove: { guidanceMap.userMovedMap() }, onFailure: { mapboxFailed = true })
                     .id(token)
@@ -126,11 +127,13 @@ struct ContentView: View {
                     MapPolyline(coordinates: route.coordinates(from: section.start, to: section.end)).stroke(.orange, lineWidth: 7)
                 }
             }
+            if let lane = guidanceMap.laneHighlight {
+                MapPolyline(coordinates: lane.coordinates)
+                    .stroke(Color(uiColor: LaneHighlight.color).opacity(LaneHighlight.opacity),
+                            style: StrokeStyle(lineWidth: LaneHighlight.width, lineCap: .round, lineJoin: .round))
+            }
             ForEach(store.stops, id: \.self) { stop in
                 Marker(stop.name ?? String(localized: "Stop"), systemImage: "mappin", coordinate: stop.placemark.coordinate)
-            }
-            if let entrance = store.destination as? EntrancePlaceItem {
-                Marker("Entrance", systemImage: "door.left.hand.open", coordinate: entrance.placemark.coordinate).tint(.blue)
             }
             GuidanceMarks(marks: guidanceMap.marks)
         }

@@ -44,12 +44,17 @@ final class TransitStore: NSObject, ObservableObject {
     @Published private(set) var ride: TransitRideProgress?
     @Published private(set) var arrived = false
     @Published private(set) var problem: TransitProblem?
-    @Published private(set) var replacement: TransitItinerary?
+    /// Up to three other trips from here when something goes wrong, next departure first.
+    @Published private(set) var replacements: [TransitItinerary] = []
     @Published private(set) var findingReplacement = false
+    /// The last search for another trip found none.
+    @Published private(set) var noReplacement = false
     /// The last stop alert, shown on the screen as well as spoken and notified.
     @Published private(set) var stopNotice: String?
     @Published private(set) var location: CLLocation?
     @Published private(set) var savedTrip: SavedTransitTrip? = TransitTripCache.load()
+    /// The station exit to take on a walk, by leg, where OpenStreetMap has one on the walking path.
+    @Published private(set) var exits: [Int: String] = [:]
 
     private var query: TransitQuery?
     private var earlierCursor: String?
@@ -74,6 +79,7 @@ final class TransitStore: NSObject, ObservableObject {
     private var dismissedProblems: [TransitProblem] = []
     private var lastReplacementSearch = Date.distantPast
     private var clock: Task<Void, Never>?
+    private let liveActivity = TransitLiveActivity()
     private let log = Logger(subsystem: "com.horizonnav.ios", category: "transit")
 
     /// A ride's realtime state is asked for at most this often while waiting for it, and less often on board.
@@ -81,18 +87,23 @@ final class TransitStore: NSObject, ObservableObject {
     static let refreshOnBoard: TimeInterval = 300
     /// Realtime is first asked for this long before the ride leaves.
     static let refreshLead: TimeInterval = 20 * 60
-    /// At most one search for a new itinerary in this time.
+    /// At most one search for a new itinerary in this time, unless the rider asks again.
     static let replacementInterval: TimeInterval = 120
+    nonisolated static let maxReplacements = 3
 
     override init() {
         super.init()
         UNUserNotificationCenter.current().delegate = self
+        // No trip is followed at launch: one left on the Lock Screen by an earlier run is over.
+        TransitLiveActivity.endLeftovers()
     }
 
     var shownItineraries: [TransitItinerary] { TransitComparison.sorted(itineraries, by: sort) }
     var currentLeg: TransitLeg? { trip.flatMap { $0.legs.indices.contains(legIndex) ? $0.legs[legIndex] : nil } }
     var canSearchEarlier: Bool { earlierCursor != nil }
     var canSearchLater: Bool { laterCursor != nil }
+    /// The list is for leaving now or later today, so it counts down to setting out.
+    var planIsForToday: Bool { shownQuery?.isForToday() ?? false }
 
     /// Whether the time options on screen differ from the search the list shows.
     var timeChanged: Bool {
@@ -219,10 +230,13 @@ final class TransitStore: NSObject, ObservableObject {
         destination = itinerary.legs.last?.to.coordinate ?? destination
         arrived = false
         problem = nil
-        replacement = nil
+        replacements = []
+        noReplacement = false
+        exits = [:]
         dismissedProblems = []
         lastRefresh = [:]
         stopAlerts.reset()
+        liveActivity.reset()
         phase = .navigating
         // Start where the rider is: past legs that have ended are skipped when the trip is opened late.
         let now = Date()
@@ -235,6 +249,7 @@ final class TransitStore: NSObject, ObservableObject {
             UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         }
         enterLeg(announce: true)
+        lookUpExits(itinerary)
         clock = Task { [weak self] in
             // Underground or with the screen off, fixes can stop: the timetable moves the trip on every 20 seconds.
             while !Task.isCancelled {
@@ -261,9 +276,12 @@ final class TransitStore: NSObject, ObservableObject {
         ride = nil
         rideLine = nil
         problem = nil
-        replacement = nil
+        replacements = []
+        noReplacement = false
         stopNotice = nil
+        exits = [:]
         arrived = false
+        liveActivity.end()
         if phase == .navigating { phase = itineraries.isEmpty ? .idle : .results }
     }
 
@@ -307,6 +325,7 @@ final class TransitStore: NSObject, ObservableObject {
             }
         }
         refreshIfDue()
+        updateLiveActivity()
     }
 
     /// The stop to walk to with its platform, or the destination at the end.
@@ -360,6 +379,8 @@ final class TransitStore: NSObject, ObservableObject {
         if leg.isTransit { updateRide(leg, now: Date()) }
         checkConnections()
         refreshIfDue()
+        // Also picks up the Lock Screen setting turned off or on during the trip.
+        updateLiveActivity()
     }
 
     private func updateRide(_ leg: TransitLeg, now: Date) {
@@ -371,7 +392,7 @@ final class TransitStore: NSObject, ObservableObject {
         // Off at the stop: close to it with a good position, or past its arrival time by the timetable.
         let atStop = progress.metresToStop.map { $0 <= 80 } ?? false
         let pastByTimetable = progress.metresToStop == nil && now > (leg.to.arrival ?? leg.end).addingTimeInterval(60)
-        if progress.departed && (atStop || progress.stopsRemaining == 0 || pastByTimetable) { advance() }
+        if progress.departed && (atStop || progress.stopsRemaining == 0 || pastByTimetable) { advance() } else { updateLiveActivity() }
     }
 
     private func finishWalk() {
@@ -388,7 +409,14 @@ final class TransitStore: NSObject, ObservableObject {
             walk = nil
             ride = nil
             engine = nil
+            stopNotice = nil
+            problem = nil
             speak(String(localized: "You have arrived"), key: "arrived")
+            if TransitSettings.stopHaptics { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+            if TransitSettings.stopAlert != .off {
+                notify(id: "transit-arrived", title: destinationName, body: String(localized: "You have arrived"), at: nil)
+            }
+            updateLiveActivity()
             locationManager.stopUpdatingLocation()
             locationManager.allowsBackgroundLocationUpdates = false
             clock?.cancel()
@@ -485,18 +513,22 @@ final class TransitStore: NSObject, ObservableObject {
             let live = try? await TransitousClient.trip(leg.tripID)
             guard let self else { return }
             self.refreshing = false
-            guard let live, var current = self.trip, current.legs.indices.contains(index), current.legs[index].tripID == leg.tripID else { return }
-            let merged = TransitRealtime.merge(current.legs[index], with: live)
-            guard merged != current.legs[index] else { return }
-            current.legs[index] = merged
-            current.end = current.legs.last?.end ?? current.end
-            self.trip = current
+            guard let live, let current = self.trip,
+                  let updated = TransitRealtime.apply(live, toLeg: index, tripID: leg.tripID, in: current) else { return }
+            self.trip = updated
             self.fromSavedCopy = false
+            // The saved copy carries the latest times too, for reopening the trip with no signal.
+            if let saved = TransitTripCache.update(updated, at: Date()) {
+                self.savedTrip = saved
+                self.savedAt = saved.savedAt
+            }
             if index == self.legIndex {
+                let merged = updated.legs[index]
                 self.rideOffsets = TransitRide.stopOffsets(merged, line: self.rideLine)
                 self.scheduleStopNotification(for: merged)
             }
             self.checkConnections()
+            self.updateLiveActivity()
             self.log.info("Realtime updated for a ride")
         }
     }
@@ -510,45 +542,79 @@ final class TransitStore: NSObject, ObservableObject {
         let found = TransitConnectionCheck.problem(trip, legIndex: legIndex, location: location, rideProgress: rideProgress, now: Date())
         guard found != problem else { return }
         guard let found, !dismissedProblems.contains(found) else {
-            if found == nil { problem = nil; replacement = nil }
+            if found == nil { problem = nil; replacements = []; noReplacement = false; updateLiveActivity() }
             return
         }
         problem = found
-        replacement = nil
+        replacements = []
+        noReplacement = false
+        updateLiveActivity()
         speak(found.message, key: "problem")
         notify(id: "transit-problem", title: String(localized: "Public transport"), body: found.message, at: nil)
         log.info("Transit problem: \(found.message, privacy: .public)")
         findReplacement()
     }
 
-    /// One search for a new itinerary from where the rider is (or the current stop), leaving now.
-    func findReplacement() {
+    /// One search for a new itinerary from where the rider is (or the current stop), leaving now. Searches started by the
+    /// trip itself are spaced out; `manual` (the rider's Retry) asks again at once.
+    func findReplacement(manual: Bool = false) {
         guard !findingReplacement, NetworkMonitor.shared.isOnlineNow,
-              Date().timeIntervalSince(lastReplacementSearch) >= Self.replacementInterval else { return }
+              manual || Date().timeIntervalSince(lastReplacementSearch) >= Self.replacementInterval else { return }
         let origin = location?.coordinate ?? currentLeg?.from.coordinate ?? NavigationStore.shared.currentCoordinate
         let query = TransitQuery(origin: origin, destination: destination)
         findingReplacement = true
+        noReplacement = false
         lastReplacementSearch = Date()
         Task { [weak self] in
             let plan = try? await TransitousClient.plan(query)
             guard let self else { return }
             self.findingReplacement = false
-            let now = Date()
             self.originName = String(localized: "My location")
-            self.replacement = TransitComparison.sorted((plan?.itineraries ?? []).map(self.named).filter { !$0.isCancelled && $0.start >= now.addingTimeInterval(-60) }, by: .arrival).first
-            if self.replacement == nil, self.problem != nil { self.error = String(localized: "No other trip was found from here.") }
+            self.replacements = Self.replacementOptions((plan?.itineraries ?? []).map(self.named), now: Date())
+            self.noReplacement = self.replacements.isEmpty
         }
     }
 
-    func acceptReplacement() {
-        guard let replacement else { return }
-        start(replacement)
+    /// The trips offered instead: the earliest arrivals among those not cancelled and not yet gone, at most three, in the
+    /// order they leave.
+    nonisolated static func replacementOptions(_ itineraries: [TransitItinerary], now: Date) -> [TransitItinerary] {
+        let usable = itineraries.filter { !$0.isCancelled && $0.start >= now.addingTimeInterval(-60) }
+        return TransitComparison.sorted(usable, by: .arrival).prefix(maxReplacements).sorted { $0.start < $1.start }
+    }
+
+    func acceptReplacement(_ itinerary: TransitItinerary) {
+        start(itinerary)
     }
 
     func keepTrip() {
         if let problem { dismissedProblems.append(problem) }
         problem = nil
-        replacement = nil
+        replacements = []
+        noReplacement = false
+        updateLiveActivity()
+    }
+
+    // MARK: Lock Screen and station exits
+
+    /// The Lock Screen and Dynamic Island follow the trip: what to do now, the stop, the platform and the next time.
+    private func updateLiveActivity() {
+        guard phase == .navigating, let trip else { return }
+        let state = TransitActivityContent.state(trip: trip, legIndex: legIndex, ride: ride, notice: stopNotice ?? problem?.message,
+                                                 arrived: arrived, now: Date())
+        if arrived { liveActivity.end(with: state) } else { liveActivity.show(state, destination: destinationName) }
+    }
+
+    /// The exit to take from each station the trip gets off at, asked once when the trip starts. Nothing is shown when
+    /// OpenStreetMap has none on the walking path or cannot be reached.
+    private func lookUpExits(_ itinerary: TransitItinerary) {
+        guard NetworkMonitor.shared.isOnlineNow else { return }
+        for index in itinerary.legs.indices where StationExits.applies(itinerary, legIndex: index) {
+            let walk = itinerary.legs[index]
+            Task { [weak self] in
+                guard let exit = await StationExits.find(for: walk), let self, self.trip?.id == itinerary.id else { return }
+                self.exits[index] = exit.label
+            }
+        }
     }
 
     /// Phone automation for screenshots and checks: `-HNTransitAutoTest "lat,lon;lat,lon"` plans from the first point to the

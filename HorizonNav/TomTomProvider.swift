@@ -11,17 +11,17 @@ struct TomTomRoutingProvider: RoutingProvider {
 
     func routes(for request: RouteRequest) async throws -> [RouteOption] {
         var last: Error = ProviderError.noRoute(provider: name)
-        let body = Self.avoidBody(for: request)
-        var urls = Self.attemptURLs(for: request, key: key)
-        // Should TomTom refuse the restriction sections, the same request without them still gets lanes and limits.
-        if let first = urls.first { urls.insert(Self.removingRestrictions(first), at: 1) }
-        for (attempt, url) in urls.enumerated() {
+        for attempt in Self.attempts(for: request, key: key) {
             do {
-                let data = try await ProviderHTTP.data(url, provider: name, timeout: request.wantsAlternatives ? 25 : 12, body: body)
+                let data = try await ProviderHTTP.data(attempt.url, provider: name, timeout: request.wantsAlternatives ? 25 : 12, body: attempt.body)
                 var routes = try Self.parse(data)
                 guard !routes.isEmpty else { throw ProviderError.noRoute(provider: name) }
-                // Only the first variant asks for toll sections: without them, no toll stretches does not mean no tolls.
-                if attempt > 0 { for i in routes.indices { routes[i].tollsKnown = false } }
+                for i in routes.indices {
+                    // Only a variant asking for toll sections knows: without them, no toll stretches does not mean no tolls.
+                    if !attempt.asksTolls { routes[i].tollsKnown = false }
+                    routes[i].avoidsVignettes = attempt.avoidsRestrictions && request.avoidVignettes
+                    routes[i].avoidsLowEmissionZones = attempt.avoidsRestrictions && request.avoidLowEmissionZones
+                }
                 return routes
             } catch let error as ProviderError {
                 last = error
@@ -33,6 +33,33 @@ struct TomTomRoutingProvider: RoutingProvider {
             }
         }
         throw last
+    }
+
+    struct Attempt {
+        var url: URL
+        var body: Data?
+        var asksTolls: Bool
+        /// Carries the vignette and low-emission zone avoid options, when they are on.
+        var avoidsRestrictions: Bool
+    }
+
+    /// The requests tried in turn. Should TomTom refuse the restriction sections, the same request without them still gets
+    /// lanes and limits; should it refuse the vignette or zone avoid options, the first request without them comes last,
+    /// and its routes are flagged as not avoiding them.
+    static func attempts(for request: RouteRequest, key: String) -> [Attempt] {
+        var urls = attemptURLs(for: request, key: key)
+        if let first = urls.first { urls.insert(removingRestrictions(first), at: 1) }
+        let body = avoidBody(for: request)
+        var out = urls.enumerated().map { Attempt(url: $1, body: body, asksTolls: $0 == 0, avoidsRestrictions: true) }
+        if request.avoidVignettes || request.avoidLowEmissionZones {
+            var plain = request
+            plain.avoidVignettes = false
+            plain.avoidLowEmissionZones = false
+            if let url = attemptURLs(for: plain, key: key).first {
+                out.append(Attempt(url: url, body: avoidBody(for: plain), asksTolls: true, avoidsRestrictions: false))
+            }
+        }
+        return out
     }
 
     /// The request variants Android tries in turn: with lanes and speed limits first, dropping extras when refused.
@@ -50,6 +77,7 @@ struct TomTomRoutingProvider: RoutingProvider {
         ]
         // The direction of travel stops a reroute sending the car the wrong way down the road it is on.
         if let heading = request.heading { base.append(URLQueryItem(name: "vehicleHeading", value: "\(Int(heading) % 360)")) }
+        if request.avoidLowEmissionZones { base.append(URLQueryItem(name: "avoid", value: "lowEmissionZones")) }
         let language = URLQueryItem(name: "language", value: languageTag)
         let traffic = URLQueryItem(name: "sectionType", value: "traffic")
         let lanes = URLQueryItem(name: "sectionType", value: "lanes")
@@ -77,14 +105,20 @@ struct TomTomRoutingProvider: RoutingProvider {
         return components.url ?? url
     }
 
-    /// Roads to avoid as small boxes round each point, sent in a POST body (TomTom `avoidAreas`). Nil when there are none.
+    /// Roads to avoid as small boxes round each point (TomTom `avoidAreas`), and the countries whose vignette roads to keep
+    /// off (`avoidVignette`), sent in a POST body. Nil when there are none.
     static func avoidBody(for request: RouteRequest) -> Data? {
-        guard !request.avoid.isEmpty else { return nil }
-        let rectangles = request.avoid.prefix(10).map { road -> [String: Any] in
-            ["southWestCorner": ["latitude": road.south, "longitude": road.west],
-             "northEastCorner": ["latitude": road.north, "longitude": road.east]]
+        guard !request.avoid.isEmpty || request.avoidVignettes else { return nil }
+        var body: [String: Any] = [:]
+        if !request.avoid.isEmpty {
+            let rectangles = request.avoid.prefix(10).map { road -> [String: Any] in
+                ["southWestCorner": ["latitude": road.south, "longitude": road.west],
+                 "northEastCorner": ["latitude": road.north, "longitude": road.east]]
+            }
+            body["avoidAreas"] = ["rectangles": rectangles]
         }
-        return try? JSONSerialization.data(withJSONObject: ["avoidAreas": ["rectangles": rectangles]])
+        if request.avoidVignettes { body["avoidVignette"] = RouteRestrictions.vignetteCountriesToAvoid }
+        return try? JSONSerialization.data(withJSONObject: body)
     }
 
     /// TomTom has no Japanese or Urdu guidance, and Traditional Chinese is Taiwan's (Android `TomTomRest.routesWith`).

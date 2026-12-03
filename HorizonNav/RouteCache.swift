@@ -36,6 +36,8 @@ struct StoredRoute: Codable, Equatable {
     var tollsKnown: Bool?
     var vignetteSections: [RouteSection]?
     var lowEmissionSections: [RouteSection]?
+    var avoidsVignettes: Bool?
+    var avoidsLowEmissionZones: Bool?
 
     init(_ route: RouteOption) {
         name = route.name
@@ -51,6 +53,8 @@ struct StoredRoute: Codable, Equatable {
         tollsKnown = route.tollsKnown
         vignetteSections = route.vignetteSections
         lowEmissionSections = route.lowEmissionSections
+        avoidsVignettes = route.avoidsVignettes
+        avoidsLowEmissionZones = route.avoidsLowEmissionZones
     }
 
     func option(source: RouteSource) -> RouteOption {
@@ -61,6 +65,8 @@ struct StoredRoute: Codable, Equatable {
                                 tollSections: tollSections ?? [], tollsKnown: tollsKnown ?? false)
         route.vignetteSections = vignetteSections ?? []
         route.lowEmissionSections = lowEmissionSections ?? []
+        route.avoidsVignettes = avoidsVignettes ?? false
+        route.avoidsLowEmissionZones = avoidsLowEmissionZones ?? false
         return route
     }
 }
@@ -142,6 +148,8 @@ extension RouteOption {
                                 tollSections: rest(tollSections), tollsKnown: tollsKnown)
         route.vignetteSections = rest(vignetteSections)
         route.lowEmissionSections = rest(lowEmissionSections)
+        route.avoidsVignettes = avoidsVignettes
+        route.avoidsLowEmissionZones = avoidsLowEmissionZones
         return route
     }
 }

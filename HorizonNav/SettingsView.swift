@@ -15,10 +15,14 @@ struct SettingsView: View {
     @AppStorage(AppSettings.Keys.fasterRoutes) private var fasterRoutes = true
     @AppStorage(AppSettings.Keys.speakLimitDrops) private var speakLimitDrops = false
     @AppStorage(AppSettings.Keys.parkingPrompt) private var parkingPrompt = true
+    @AppStorage(AppSettings.Keys.avoidVignettes) private var avoidVignettes = false
+    @AppStorage(AppSettings.Keys.avoidLowEmissionZones) private var avoidLowEmissionZones = false
+    @AppStorage(AppSettings.Keys.laneHighlight) private var laneHighlight = true
     @AppStorage(AppSettings.Keys.navigationZoom) private var navigationZoom = NavigationZoom.standard.rawValue
     @AppStorage(AppSettings.Keys.buildings3D) private var buildings3D = true
     @AppStorage(TransitSettings.Keys.stopAlert) private var stopAlert = StopAlertSetting.oneStop.rawValue
     @AppStorage(TransitSettings.Keys.stopHaptics) private var stopHaptics = true
+    @AppStorage(TransitSettings.Keys.liveActivity) private var liveActivity = true
 
     var body: some View {
         NavigationStack {
@@ -35,10 +39,12 @@ struct SettingsView: View {
                         Text("TomTom").tag("tomtom")
                         Text("Mapbox").tag("mapbox")
                     }
+                    Toggle("Avoid roads that need a vignette", isOn: $avoidVignettes)
+                    Toggle("Avoid low-emission zones", isOn: $avoidLowEmissionZones)
                 } header: {
                     Text("Routes and search")
                 } footer: {
-                    Text("With both keys on Automatic, new routes are asked of TomTom and Mapbox and the quicker one is offered first. Without a key, Apple Maps plans routes and searches.")
+                    Text("With both keys on Automatic, new routes are asked of TomTom and Mapbox and the quicker one is offered first. Without a key, Apple Maps plans routes and searches. Only TomTom can avoid vignette roads and low-emission zones: a route that may still use them says so in the route preview.")
                 }
                 Section {
                     Picker("Voice", selection: $soundMode) {
@@ -66,10 +72,11 @@ struct SettingsView: View {
                         ForEach(StopAlertSetting.allCases) { Text($0.title).tag($0.rawValue) }
                     }
                     Toggle("Vibrate with stop alerts", isOn: $stopHaptics)
+                    Toggle("Show the trip on the Lock Screen", isOn: $liveActivity)
                 } header: {
                     Text("Public transport")
                 } footer: {
-                    Text("Choose Transit under Where to? to plan with [Transitous](https://transitous.org), a free community service, which receives the start, destination and time of each search. Stop alerts are spoken and shown as a notification, also with the screen locked, and again as you arrive. Timetables come from [these sources](https://transitous.org/sources/) and OpenStreetMap.")
+                    Text("Choose Transit under Where to? to plan with [Transitous](https://transitous.org), a free community service, which receives the start, destination and time of each search. Stop alerts are spoken and shown as a notification, also with the screen locked, and again as you arrive. The trip you follow can also stay on the Lock Screen and in the Dynamic Island, with the next stop and time. Station exits are looked up on OpenStreetMap near the stations you get off at. Timetables come from [these sources](https://transitous.org/sources/) and OpenStreetMap.")
                 }
                 Section {
                     Picker("Day and night", selection: $carPlayAppearance) {
@@ -93,6 +100,7 @@ struct SettingsView: View {
                         ForEach(NavigationZoom.allCases, id: \.rawValue) { zoom in Text(zoom.title).tag(zoom.rawValue) }
                     }
                     Toggle("3D buildings", isOn: $buildings3D)
+                    Toggle("Highlight the lane on the map", isOn: $laneHighlight)
                     if mapSource == "mapbox" {
                         VStack(alignment: .leading) {
                             Text("Vehicle size")
@@ -103,7 +111,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Map")
                 } footer: {
-                    Text("Apple Maps shows live traffic. Mapbox 3D uses your public pk. token and draws a 3D car when the view is tilted. The OpenStreetMap map draws areas saved in Offline maps, and is used automatically when there is no signal or the Mapbox map cannot load. CarPlay uses Apple Maps or OpenStreetMap. While driving, the map zooms with your speed and the next turn: Closer and Wider move that half a step in or out, on the phone and in CarPlay.")
+                    Text("Apple Maps shows live traffic. Mapbox 3D uses your public pk. token and draws a 3D car when the view is tilted. The OpenStreetMap map draws areas saved in Offline maps, and is used automatically when there is no signal or the Mapbox map cannot load. CarPlay uses Apple Maps or OpenStreetMap. While driving, the map zooms with your speed and the next turn: Closer and Wider move that half a step in or out, on the phone and in CarPlay. On motorways, the lanes to be in before a junction are shaded on the road, worked out from the lane arrows, so they are a guide only.")
                 }
             }
             .navigationTitle("Settings")

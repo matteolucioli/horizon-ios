@@ -139,6 +139,11 @@ struct TransitQuery: Equatable {
             && a.destination.latitude == b.destination.latitude && a.destination.longitude == b.destination.longitude
             && a.timeMode == b.timeMode && (a.timeMode == .now || a.time == b.time)
     }
+
+    /// Leaving now, or a chosen time today: the list can count down to setting out.
+    func isForToday(now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        timeMode == .now || calendar.isDate(time, inSameDayAs: now)
+    }
 }
 
 struct TransitPlan: Equatable {
@@ -398,6 +403,40 @@ enum TransitFormat {
     static func platform(_ stop: TransitStop) -> String? {
         guard !stop.track.isEmpty else { return nil }
         return String(localized: "Platform \(stop.track)")
+    }
+
+    /// "Level -2" for the stop point's floor (negative underground), where the data gives it.
+    static func level(_ stop: TransitStop) -> String? {
+        guard let level = stop.level else { return nil }
+        return String(localized: "Level \(String(format: "%g", level))")
+    }
+
+    /// "Platform 2 · Level -2", or either one alone.
+    static func platformAndLevel(_ stop: TransitStop) -> String? {
+        let parts = [platform(stop), level(stop)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// When to set out: the start of the first leg, which is the walk to the stop when there is one.
+    static func setOutTime(_ itinerary: TransitItinerary) -> Date { itinerary.legs.first?.start ?? itinerary.start }
+
+    /// "Leave by 08:12", in the first stop's time zone.
+    static func leaveBy(_ itinerary: TransitItinerary) -> String {
+        String(localized: "Leave by \(time(setOutTime(itinerary), zone: itinerary.legs.first?.from.timeZone ?? ""))")
+    }
+
+    /// "leave in 7 min" when setting out is within the next hour of a plan for now or today, "leave now" when it is time.
+    /// Nil otherwise, and for a trip whose time to set out has passed.
+    static func leaveIn(_ itinerary: TransitItinerary, now: Date, today: Bool) -> String? {
+        let seconds = setOutTime(itinerary).timeIntervalSince(now)
+        guard today, seconds > -60, seconds <= 3600 else { return nil }
+        let minutes = Int((seconds / 60).rounded(.down))
+        return minutes <= 0 ? String(localized: "leave now") : String(localized: "leave in \(minutes) min")
+    }
+
+    /// "Leave by 08:12 · leave in 7 min", for the list and an opened trip.
+    static func setOut(_ itinerary: TransitItinerary, now: Date, today: Bool) -> String {
+        [leaveBy(itinerary), leaveIn(itinerary, now: now, today: today)].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// "+3 min" for a late departure in realtime data, "-2 min" for an early one.

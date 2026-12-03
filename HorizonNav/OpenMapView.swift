@@ -16,6 +16,7 @@ enum OpenMapStyle {
 final class OpenMapView: UIView, MLNMapViewDelegate {
     let mapView: MLNMapView
     private var lines: [MLNPolyline] = []
+    private var laneLine: MLNPolyline?
     private var shownMarks: [String: MarkPoint] = [:]
     private(set) var dark: Bool
     private(set) var buildings3D = AppSettings.buildings3D
@@ -55,7 +56,28 @@ final class OpenMapView: UIView, MLNMapViewDelegate {
             line.title = index == selected ? "selected" : "alternative"
             return line
         }
+        // Vignette motorways and low-emission zones on the selected route, where TomTom reports them.
+        if let route = routes.indices.contains(selected) ? routes[selected] : nil {
+            for section in route.vignetteSections + route.lowEmissionSections {
+                let points = route.coordinates(from: section.start, to: section.end)
+                guard points.count > 1 else { continue }
+                let line = MLNPolyline(coordinates: points, count: UInt(points.count))
+                line.title = "restriction"
+                lines.append(line)
+            }
+        }
         mapView.addAnnotations(lines)
+    }
+
+    /// The recommended lanes ahead, a wide see-through band beside or over the route line.
+    func show(laneHighlight: LaneHighlight?) {
+        if let laneLine { mapView.removeAnnotation(laneLine) }
+        laneLine = nil
+        guard let points = laneHighlight?.coordinates, points.count > 1 else { return }
+        let line = MLNPolyline(coordinates: points, count: UInt(points.count))
+        line.title = "lane"
+        laneLine = line
+        mapView.addAnnotation(line)
     }
 
     func fitRoutes(padding: UIEdgeInsets) {
@@ -190,11 +212,24 @@ final class OpenMapView: UIView, MLNMapViewDelegate {
     }
 
     func mapView(_ mapView: MLNMapView, strokeColorForShapeAnnotation annotation: MLNShape) -> UIColor {
-        annotation.title == "selected" ? .systemCyan : UIColor.systemGray.withAlphaComponent(0.7)
+        switch annotation.title {
+        case "selected": return .systemCyan
+        case "restriction": return .systemOrange
+        case "lane": return LaneHighlight.color
+        default: return UIColor.systemGray.withAlphaComponent(0.7)
+        }
+    }
+
+    func mapView(_ mapView: MLNMapView, alphaForShapeAnnotation annotation: MLNShape) -> CGFloat {
+        annotation.title == "lane" ? LaneHighlight.opacity : 1
     }
 
     func mapView(_ mapView: MLNMapView, lineWidthForPolylineAnnotation annotation: MLNPolyline) -> CGFloat {
-        annotation.title == "selected" ? 8 : 6
+        switch annotation.title {
+        case "selected", "restriction": return 8
+        case "lane": return LaneHighlight.width
+        default: return 6
+        }
     }
 
     func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
@@ -228,6 +263,7 @@ struct OpenMap: UIViewRepresentable {
     var overview: [CLLocationCoordinate2D]?
     var overviewFit = 0
     var marks: [MapMark] = []
+    var laneHighlight: LaneHighlight?
     var buildings3D = AppSettings.buildings3D
     var onUserMove: (() -> Void)?
     @Environment(\.colorScheme) private var colorScheme
@@ -251,6 +287,10 @@ struct OpenMap: UIViewRepresentable {
             context.coordinator.shownSelected = selected
             view.show(routes: routes, selected: selected)
             if !routes.isEmpty && !following { view.fitRoutes(padding: UIEdgeInsets(top: 60, left: 40, bottom: 220, right: 40)) }
+        }
+        if laneHighlight != context.coordinator.laneHighlight {
+            context.coordinator.laneHighlight = laneHighlight
+            view.show(laneHighlight: laneHighlight)
         }
         if following != context.coordinator.following {
             context.coordinator.following = following
@@ -277,5 +317,6 @@ struct OpenMap: UIViewRepresentable {
         var following = false
         var camera: NavigationCameraTarget?
         var overviewFit = 0
+        var laneHighlight: LaneHighlight?
     }
 }

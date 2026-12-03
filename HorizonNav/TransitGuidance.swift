@@ -354,6 +354,17 @@ enum TransitRealtime {
         return out
     }
 
+    /// The trip with one ride's realtime merged in. Nil when that leg is no longer the same ride, or nothing changed.
+    static func apply(_ live: TransitItinerary, toLeg index: Int, tripID: String, in trip: TransitItinerary) -> TransitItinerary? {
+        guard trip.legs.indices.contains(index), trip.legs[index].tripID == tripID else { return nil }
+        let merged = merge(trip.legs[index], with: live)
+        guard merged != trip.legs[index] else { return nil }
+        var out = trip
+        out.legs[index] = merged
+        out.end = out.legs.last?.end ?? out.end
+        return out
+    }
+
     private static func updated(_ stop: TransitStop, from live: TransitStop) -> TransitStop {
         var s = stop
         s.arrival = live.arrival ?? stop.arrival
@@ -393,6 +404,17 @@ enum TransitTripCache {
     }
 
     static func clear(at url: URL = fileURL) { try? FileManager.default.removeItem(at: url) }
+
+    /// The saved copy brought up to date with realtime, so the trip reopened with no signal has the latest times. Only the
+    /// same trip is replaced: nil when the file holds another one or none.
+    @discardableResult
+    static func update(_ itinerary: TransitItinerary, at date: Date, to url: URL = fileURL) -> SavedTransitTrip? {
+        guard var saved = load(from: url), saved.itinerary.id == itinerary.id else { return nil }
+        saved.itinerary = itinerary
+        saved.savedAt = date
+        save(saved, to: url)
+        return saved
+    }
 }
 
 /// Transit choices kept with the app's other settings.
@@ -401,6 +423,7 @@ enum TransitSettings {
         static let travelMode = "travelMode"
         static let stopAlert = "transitStopAlert"
         static let stopHaptics = "transitStopHaptics"
+        static let liveActivity = "transitLiveActivity"
     }
 
     static var stopAlert: StopAlertSetting {
@@ -408,4 +431,7 @@ enum TransitSettings {
     }
 
     static var stopHaptics: Bool { AppSettings.defaults.object(forKey: Keys.stopHaptics) as? Bool ?? true }
+
+    /// The trip followed on the Lock Screen and in the Dynamic Island.
+    static var liveActivity: Bool { AppSettings.defaults.object(forKey: Keys.liveActivity) as? Bool ?? true }
 }

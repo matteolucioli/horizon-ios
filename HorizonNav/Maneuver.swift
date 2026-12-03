@@ -206,14 +206,20 @@ enum LanePolicy {
         return direction.contains("LEFT") ? -magnitude : magnitude
     }
 
+    /// The lanes to be in, by position from the left: those the provider marks to follow, otherwise those with an arrow
+    /// leading where the manoeuvre goes.
+    static func activeLanes(_ section: LaneSection, maneuver: Maneuver) -> [Int] {
+        let anyFollow = section.lanes.contains { $0.follow != nil }
+        return section.lanes.indices.filter { i in
+            anyFollow ? section.lanes[i].follow != nil : section.lanes[i].directions.contains { laneHit($0, maneuver: maneuver) }
+        }
+    }
+
     /// "Use the left two lanes" and similar (Android `Geo.laneAdvice`). Nil when every lane works.
     static func advice(_ section: LaneSection, maneuver: Maneuver, move: Bool = false) -> String? {
         let n = section.lanes.count
         guard n >= 2 else { return nil }
-        let anyFollow = section.lanes.contains { $0.follow != nil }
-        let active = section.lanes.indices.filter { i in
-            anyFollow ? section.lanes[i].follow != nil : section.lanes[i].directions.contains { laneHit($0, maneuver: maneuver) }
-        }
+        let active = activeLanes(section, maneuver: maneuver)
         guard let first = active.first, let last = active.last, active.count < n else { return nil }
         let count = active.count
         if first == 0 {

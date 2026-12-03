@@ -31,6 +31,7 @@ targets:
         product: MapboxMaps
       - package: ValhallaMobile
         product: Valhalla
+      - target: HorizonTransitActivity
     configFiles:
       Debug: Config/HorizonNav.xcconfig
       Release: Config/HorizonNav.xcconfig
@@ -44,6 +45,24 @@ targets:
     scheme:
       testTargets:
         - HorizonNavTests
+  HorizonTransitActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: HorizonTransitActivity
+      - path: HorizonNav/TransitActivityAttributes.swift
+    dependencies:
+      - sdk: SwiftUI.framework
+      - sdk: WidgetKit.framework
+      - sdk: ActivityKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.horizonnav.ios.TransitActivity
+        INFOPLIST_FILE: HorizonTransitActivity/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
   HorizonNavTests:
     type: bundle.unit-test
     platform: iOS

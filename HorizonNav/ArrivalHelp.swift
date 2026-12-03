@@ -27,6 +27,8 @@ struct ParkingSpot: Identifiable, Equatable {
     var mapItem: MKMapItem {
         let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         item.name = name
+        // Driven to as it is: no entrance is looked up for a car park.
+        item.pointOfInterestCategory = .parking
         return item
     }
 }
@@ -137,5 +139,88 @@ enum PlaceEntrance {
         let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
         let d = RouteGeometry.distance(c, place)
         return d >= 3 && d <= maxDistance ? c : nil
+    }
+}
+
+/// The entrance of a place searched for without one (Apple's search gives only the place) from OpenStreetMap: a mapped
+/// `entrance=main` within 120 m, else the nearest `entrance=yes`, kept to `PlaceEntrance`'s 3 to 200 m. Asked of two public
+/// servers at once with a short wait, so a slow answer only means the route goes to the place as before.
+enum MappedEntrance {
+    static let radius = 120
+    static let timeout: TimeInterval = 3
+
+    /// A building or business rather than an address, a street or a town, and not already an entrance or a car park.
+    static func shouldLook(for item: MKMapItem) -> Bool {
+        guard !(item is EntrancePlaceItem), let name = item.name?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { return false }
+        if item.pointOfInterestCategory == .parking || ParkingSearch.isCarPark(name) { return false }
+        if item.pointOfInterestCategory != nil { return true }
+        return !isAddress(name, placemark: item.placemark)
+    }
+
+    /// A name that is only an address: a house number first ("10 Downing Street"), the street, town or postcode itself,
+    /// the street with more after it, or a number and a comma ("Downing Street 10, London").
+    static func isAddress(_ name: String, placemark: MKPlacemark) -> Bool {
+        let lower = name.lowercased()
+        if lower.first?.isNumber == true { return true }
+        let parts = [placemark.thoroughfare, placemark.subLocality, placemark.locality, placemark.postalCode, placemark.administrativeArea, placemark.country]
+            .compactMap { $0?.lowercased() }.filter { !$0.isEmpty }
+        if parts.contains(lower) { return true }
+        if let street = placemark.thoroughfare?.lowercased(), !street.isEmpty, lower.contains(street) { return true }
+        return lower.contains(where: \.isNumber) && lower.contains(",")
+    }
+
+    static func query(near c: CLLocationCoordinate2D) -> String {
+        let at = String(format: "%.5f,%.5f", c.latitude, c.longitude)
+        return "[out:json][timeout:5];node(around:\(radius),\(at))[\"entrance\"~\"^(main|yes)$\"];out tags 40;"
+    }
+
+    static func find(near place: CLLocationCoordinate2D) async -> CLLocationCoordinate2D? {
+        let body = Data(("data=" + RouteStopSearch.percentEncoded(query(near: place))).utf8)
+        // Each server's answer: nil when it failed, otherwise the entrance it gave (or none).
+        return await withTaskGroup(of: CLLocationCoordinate2D??.self) { group in
+            for endpoint in SpeedCameras.endpoints.prefix(2) {
+                group.addTask {
+                    guard let data = try? await ProviderHTTP.data(endpoint, provider: "Overpass", timeout: timeout, body: body,
+                                                                  contentType: "application/x-www-form-urlencoded"),
+                          let entrance = try? parse(data, place: place) else { return nil }
+                    return .some(entrance)
+                }
+            }
+            for await answer in group {
+                if let answer {
+                    group.cancelAll()
+                    return answer
+                }
+            }
+            return nil
+        }
+    }
+
+    /// The entrance to drive to: the main one first, then the nearest. None when it is on the place itself.
+    static func parse(_ data: Data, place: CLLocationCoordinate2D) throws -> CLLocationCoordinate2D? {
+        let root = try JSON.object(data, provider: "Overpass")
+        let remark = root.string("remark").lowercased()
+        if remark.contains("error") || remark.contains("timed out") || remark.contains("timeout") { throw ProviderError.badResponse(provider: "Overpass") }
+        let entrances = root.array("elements").compactMap { e -> (main: Bool, coordinate: CLLocationCoordinate2D, distance: CLLocationDistance)? in
+            guard let lat = e.double("lat"), let lon = e.double("lon") else { return nil }
+            let tags = e.dict("tags") ?? [:]
+            let access = tags.string("access")
+            guard access != "private" && access != "no" else { return nil }
+            let c = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+            return (tags.string("entrance") == "main", c, RouteGeometry.distance(c, place))
+        }.filter { $0.distance <= PlaceEntrance.maxDistance }
+        guard let best = entrances.min(by: { a, b in a.main != b.main ? a.main : a.distance < b.distance }) else { return nil }
+        return best.distance >= 3 ? best.coordinate : nil
+    }
+
+    /// The place as an entrance to drive to, keeping its name, address and details, with the place itself as `building`.
+    static func item(_ place: MKMapItem, entrance: CLLocationCoordinate2D) -> EntrancePlaceItem {
+        let item = EntrancePlaceItem(placemark: MKPlacemark(coordinate: entrance, addressDictionary: place.placemark.addressDictionary as? [String: Any]))
+        item.name = place.name
+        item.phoneNumber = place.phoneNumber
+        item.url = place.url
+        item.pointOfInterestCategory = place.pointOfInterestCategory
+        item.building = place.placemark.coordinate
+        return item
     }
 }

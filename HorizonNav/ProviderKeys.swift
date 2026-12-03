@@ -73,6 +73,9 @@ enum AppSettings {
         static let speakLimitDrops = "speakLimitDrops"
         static let parkingPrompt = "parkingPrompt"
         static let vehicleScale = "vehicleScale"
+        static let avoidVignettes = "avoidVignettes"
+        static let avoidLowEmissionZones = "avoidLowEmissionZones"
+        static let laneHighlight = "laneHighlight"
     }
 
     static var defaults: UserDefaults { .standard }
@@ -93,4 +96,9 @@ enum AppSettings {
     static var speakLimitDrops: Bool { defaults.object(forKey: Keys.speakLimitDrops) as? Bool ?? false }
     /// Offer car parks near the destination (Android `parkprompt`, on by default).
     static var parkingPrompt: Bool { defaults.object(forKey: Keys.parkingPrompt) as? Bool ?? true }
+    /// Keep off motorways that need a vignette, and out of low-emission zones (off by default; TomTom routes only).
+    static var avoidVignettes: Bool { defaults.object(forKey: Keys.avoidVignettes) as? Bool ?? false }
+    static var avoidLowEmissionZones: Bool { defaults.object(forKey: Keys.avoidLowEmissionZones) as? Bool ?? false }
+    /// Draw the recommended lanes on the road ahead on fast roads (on by default).
+    static var laneHighlight: Bool { defaults.object(forKey: Keys.laneHighlight) as? Bool ?? true }
 }

@@ -1,0 +1,62 @@
+{
+ "version": 0.6,
+ "generator": "Overpass API 0.7.62.7 375dc00a",
+ "osm3s": {
+  "timestamp_osm_base": "2026-12-02T09:14:41Z",
+  "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+ },
+ "elements": [
+  {
+   "type": "node",
+   "id": 3001,
+   "lat": 52.517806,
+   "lon": 13.306038,
+   "tags": {
+    "entrance": "yes",
+    "name": "Otto-Suhr-Allee",
+    "railway": "subway_entrance",
+    "ref": "2",
+    "wheelchair": "no"
+   }
+  },
+  {
+   "type": "node",
+   "id": 3002,
+   "lat": 52.517636,
+   "lon": 13.306975,
+   "tags": {
+    "entrance": "yes",
+    "name": "Alt-Lietzow",
+    "railway": "subway_entrance"
+   }
+  },
+  {
+   "type": "node",
+   "id": 3003,
+   "lat": 52.5164,
+   "lon": 13.3075,
+   "tags": {
+    "railway": "subway_entrance"
+   }
+  },
+  {
+   "type": "node",
+   "id": 3004,
+   "lat": 52.51766,
+   "lon": 13.3066,
+   "tags": {
+    "entrance": "main",
+    "name": "Café am Platz"
+   }
+  },
+  {
+   "type": "node",
+   "id": 3005,
+   "lat": 52.517008,
+   "lon": 13.306637,
+   "tags": {
+    "entrance": "home"
+   }
+  }
+ ]
+}

@@ -107,6 +107,8 @@ final class NavigationStore: NSObject, ObservableObject {
     }
 
     var placeSearch = PlaceSearchService()
+    /// The OpenStreetMap entrance of a place found without one, looked up before planning.
+    var findEntrance: (CLLocationCoordinate2D) async -> CLLocationCoordinate2D? = { await MappedEntrance.find(near: $0) }
 
     /// The trip kept on the phone for guidance with no network, offered again after a restart.
     @Published private(set) var savedTrip: SavedTrip? = RouteCache.load()
@@ -140,6 +142,12 @@ final class NavigationStore: NSObject, ObservableObject {
         avoidedRoads = []
         beforeAvoid = nil
         tripNotice = nil
+        var item = item
+        // A building or business from a search that gave no entrance (Apple's) is driven to by its mapped entrance.
+        if MappedEntrance.shouldLook(for: item), NetworkMonitor.shared.isOnlineNow, let entrance = await findEntrance(item.placemark.coordinate) {
+            guard planGeneration == generation, phase == .planning else { return }
+            item = MappedEntrance.item(item, entrance: entrance)
+        }
         do {
             let options = withArrivalSide(try await routing.routes(for: planningRequest(to: item)), destination: item)
             guard planGeneration == generation, phase == .planning else { return }
@@ -164,7 +172,8 @@ final class NavigationStore: NSObject, ObservableObject {
     private func planningRequest(to item: MKMapItem, alternatives: Bool = true) -> RouteRequest {
         RouteRequest(origin: customOrigin?.placemark.coordinate ?? currentCoordinate, destination: item,
                      heading: customOrigin == nil ? currentHeading : nil, wantsAlternatives: alternatives,
-                     via: stops.map(\.placemark.coordinate), avoid: avoidedRoads)
+                     via: stops.map(\.placemark.coordinate), avoid: avoidedRoads,
+                     avoidVignettes: AppSettings.avoidVignettes, avoidLowEmissionZones: AppSettings.avoidLowEmissionZones)
     }
 
     /// The router's arrival side, corrected from the geometry when the destination is clearly to one side.
@@ -399,7 +408,8 @@ final class NavigationStore: NSObject, ObservableObject {
         do {
             let options = withArrivalSide(try await routing.routes(for: RouteRequest(
                 origin: location.coordinate, destination: destination, heading: heading, wantsAlternatives: false,
-                via: stops.map(\.placemark.coordinate), avoid: avoidedRoads)), destination: destination)
+                via: stops.map(\.placemark.coordinate), avoid: avoidedRoads,
+                avoidVignettes: AppSettings.avoidVignettes, avoidLowEmissionZones: AppSettings.avoidLowEmissionZones)), destination: destination)
             guard phase == .rerouting, planGeneration == generation else { return false }
             guard let route = options.first else { throw RoutingError.noRoute }
             routeOptions = [route]
@@ -537,7 +547,8 @@ final class NavigationStore: NSObject, ObservableObject {
         let start = RouteGeometry.index(atProgress: update.progress, cumulative: route.cumulative)
         let ahead = Array(route.coordinates[start...])
         let request = RouteRequest(origin: location.coordinate, destination: destination, heading: location.course >= 0 ? location.course : nil,
-                                   wantsAlternatives: true, via: stops.map(\.placemark.coordinate), avoid: avoidedRoads)
+                                   wantsAlternatives: true, via: stops.map(\.placemark.coordinate), avoid: avoidedRoads,
+                                   avoidVignettes: AppSettings.avoidVignettes, avoidLowEmissionZones: AppSettings.avoidLowEmissionZones)
         let routing = self.routing
         Task { [weak self] in
             let fresh = (try? await routing.routes(for: request)) ?? []

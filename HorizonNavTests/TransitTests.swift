@@ -364,4 +364,199 @@ struct TransitOfflineTests {
         TransitTripCache.clear(at: file)
         #expect(TransitTripCache.load(from: file) == nil)
     }
+
+    @Test func realtimeIsWrittenToTheSavedTrip() throws {
+        let file = url
+        let trip = try plan("transitous-plan-nyc").itineraries[1]
+        TransitTripCache.save(SavedTransitTrip(itinerary: trip, destinationName: "Brooklyn Museum", savedAt: date("2026-11-26T22:40:00Z")), to: file)
+        let object = try JSON.object(try fixture("transitous-trip-nyc"), provider: "Transitous")
+        var live = try #require(TransitousClient.itinerary(object))
+        // The bus now reaches the stop to get off at 4 minutes late.
+        live.legs[0].to.arrival = date("2026-11-26T23:04:00Z")
+        let bus = trip.legs[1].tripID
+        let updated = try #require(TransitRealtime.apply(live, toLeg: 1, tripID: bus, in: trip))
+        #expect(updated.legs[1].end == date("2026-11-26T23:04:00Z"))
+        let saved = try #require(TransitTripCache.update(updated, at: date("2026-11-26T22:57:00Z"), to: file))
+        let loaded = try #require(TransitTripCache.load(from: file))
+        #expect(loaded == saved)
+        #expect(loaded.itinerary.legs[1].end == date("2026-11-26T23:04:00Z"))
+        #expect(loaded.itinerary.legs[1].realTime)
+        #expect(loaded.savedAt == date("2026-11-26T22:57:00Z"))
+        #expect(loaded.destinationName == "Brooklyn Museum")
+        // Nothing new, or another ride at that leg: nothing to merge.
+        #expect(TransitRealtime.apply(live, toLeg: 1, tripID: bus, in: updated) == nil)
+        #expect(TransitRealtime.apply(live, toLeg: 1, tripID: "elsewhere", in: trip) == nil)
+        // A different trip does not overwrite the saved one.
+        var other = updated
+        other.id = "another-trip"
+        #expect(TransitTripCache.update(other, at: date("2026-11-26T22:58:00Z"), to: file) == nil)
+        #expect(TransitTripCache.load(from: file)?.itinerary.id == trip.id)
+        TransitTripCache.clear(at: file)
+    }
+}
+
+struct TransitSetOutTests {
+    @Test func leaveByIsTheStartOfTheFirstWalk() throws {
+        let trip = try plan("transitous-plan-berlin").itineraries[1]
+        let walkStart = trip.legs[0].start
+        #expect(trip.legs[0].isWalk)
+        #expect(TransitFormat.setOutTime(trip) == walkStart)
+        let clock = TransitFormat.time(walkStart, zone: trip.legs[0].from.timeZone)
+        #expect(TransitFormat.leaveBy(trip) == "Leave by \(clock)")
+        #expect(TransitFormat.leaveIn(trip, now: walkStart.addingTimeInterval(-450), today: true) == "leave in 7 min")
+        #expect(TransitFormat.leaveIn(trip, now: walkStart.addingTimeInterval(-3600), today: true) == "leave in 60 min")
+        #expect(TransitFormat.leaveIn(trip, now: walkStart.addingTimeInterval(-3660), today: true) == nil)
+        #expect(TransitFormat.leaveIn(trip, now: walkStart.addingTimeInterval(-20), today: true) == "leave now")
+        #expect(TransitFormat.leaveIn(trip, now: walkStart.addingTimeInterval(120), today: true) == nil)
+        #expect(TransitFormat.leaveIn(trip, now: walkStart.addingTimeInterval(-600), today: false) == nil)
+        #expect(TransitFormat.setOut(trip, now: walkStart.addingTimeInterval(-600), today: true) == "Leave by \(clock) · leave in 10 min")
+        #expect(TransitFormat.setOut(trip, now: walkStart.addingTimeInterval(-7200), today: true) == "Leave by \(clock)")
+    }
+
+    @Test func onlyAPlanForNowOrTodayCountsDown() {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        var query = TransitQuery(origin: .init(latitude: 47.3779, longitude: 8.5403), destination: .init(latitude: 47.4086, longitude: 8.508))
+        #expect(query.isForToday(now: date("2026-11-27T05:00:00Z"), calendar: utc))
+        query.timeMode = .departAt
+        query.time = date("2026-11-27T07:30:00Z")
+        #expect(query.isForToday(now: date("2026-11-27T05:00:00Z"), calendar: utc))
+        #expect(!query.isForToday(now: date("2026-11-26T23:00:00Z"), calendar: utc))
+    }
+
+    @Test func levelsNextToPlatforms() throws {
+        let berlin = try plan("transitous-plan-berlin").itineraries[1]
+        #expect(TransitFormat.level(berlin.legs[1].to) == "Level -2")
+        #expect(TransitFormat.platformAndLevel(berlin.legs[1].to) == "Platform 2 · Level -2")
+        #expect(TransitFormat.platformAndLevel(berlin.legs[3].from) == nil)
+        let zurich = try plan("transitous-plan-zurich-arriveby").itineraries[1].transitLegs
+        #expect(TransitFormat.platformAndLevel(zurich[0].to) == "Platform 3 · Level 1")
+        #expect(TransitFormat.platformAndLevel(zurich[1].from) == "Level 0")
+        #expect(TransitLegList.platformChange(arrive: TransitFormat.platformAndLevel(zurich[0].to), leave: TransitFormat.platformAndLevel(zurich[1].from))
+                == "Arrive at Platform 3 · Level 1, leave from Level 0")
+    }
+}
+
+struct TransitReplacementTests {
+    @Test func upToThreeReplacementsInTheOrderTheyLeave() throws {
+        let base = try plan("transitous-plan-berlin").itineraries[1]
+        func trip(_ id: String, leaves: Double, arrives: Double) -> TransitItinerary {
+            var t = base
+            t.id = id
+            t.start = base.start.addingTimeInterval(leaves * 60)
+            t.end = base.end.addingTimeInterval(arrives * 60)
+            return t
+        }
+        var cancelled = trip("cancelled", leaves: 1, arrives: -5)
+        cancelled.legs[1].cancelled = true
+        let found = [trip("later", leaves: 30, arrives: 30), trip("next", leaves: 0, arrives: 0), trip("after", leaves: 10, arrives: 10),
+                     trip("express", leaves: 15, arrives: 2), trip("gone", leaves: -10, arrives: -12), cancelled]
+        let offered = TransitStore.replacementOptions(found, now: base.start)
+        // The three earliest arrivals, shown in the order they leave.
+        #expect(offered.map(\.id) == ["next", "after", "express"])
+        #expect(TransitStore.replacementOptions([], now: base.start).isEmpty)
+    }
+}
+
+struct TransitLiveActivityTests {
+    private func berlin() throws -> TransitItinerary { try plan("transitous-plan-berlin").itineraries[1] }
+
+    @Test func walkingToTheStopShowsTheRideToCatch() throws {
+        let trip = try berlin()
+        let state = TransitActivityContent.state(trip: trip, legIndex: 0, ride: nil, notice: nil, arrived: false, now: trip.start)
+        #expect(state.mode == .walk)
+        #expect(state.line == "U7")
+        #expect(state.lineColor == "009bd5")
+        #expect(state.towards == "S+U Rathaus Spandau (Berlin)")
+        #expect(state.stop == "U Gneisenaustr. (Berlin)")
+        #expect(state.platform == "Platform 2")
+        #expect(state.time == trip.legs[1].start)
+        #expect(state.symbol == "tram.fill.tunnel")
+        #expect(state.notice.isEmpty)
+    }
+
+    @Test func waitingThenRidingCountsTheStops() throws {
+        let trip = try berlin()
+        let u7 = trip.legs[1]
+        let waiting = TransitActivityContent.state(trip: trip, legIndex: 1, ride: nil, notice: nil, arrived: false, now: u7.start.addingTimeInterval(-60))
+        #expect(waiting.mode == .wait)
+        #expect(waiting.stop == "U Richard-Wagner-Platz (Berlin)")
+        #expect(waiting.stopsRemaining == 14)
+        #expect(waiting.time == u7.start)
+        let progress = TransitRideProgress(stopsRemaining: 3, nextStop: nil, secondsToArrival: 210, departed: true, metresToStop: nil)
+        let riding = TransitActivityContent.state(trip: trip, legIndex: 1, ride: progress, notice: "Next stop soon", arrived: false,
+                                                  now: u7.start.addingTimeInterval(600))
+        #expect(riding.mode == .ride)
+        #expect(riding.stopsRemaining == 3)
+        #expect(riding.time == (u7.to.arrival ?? u7.end))
+        #expect(riding.notice == "Next stop soon")
+        #expect(riding != waiting)
+    }
+
+    @Test func theLastWalkThenArrival() throws {
+        let trip = try berlin()
+        let walk = TransitActivityContent.state(trip: trip, legIndex: 4, ride: nil, notice: nil, arrived: false, now: trip.legs[4].start)
+        #expect(walk.mode == .walk)
+        #expect(walk.line.isEmpty)
+        #expect(walk.stop == trip.legs[4].to.name)
+        #expect(walk.time == trip.end)
+        let arrived = TransitActivityContent.state(trip: trip, legIndex: 4, ride: nil, notice: "Get off", arrived: true, now: trip.end)
+        #expect(arrived.mode == .arrived)
+        #expect(arrived.notice.isEmpty)
+    }
+}
+
+struct StationExitTests {
+    private func exits() throws -> [StationExit] { try StationExits.parse(try fixture("overpass-station-exits")) }
+
+    @Test func entrancesAndDoorsFromOverpass() throws {
+        let found = try exits()
+        // A home's door is no way out.
+        #expect(found.count == 4)
+        #expect(found[0].label == "2, Otto-Suhr-Allee")
+        #expect(found[0].isStationEntrance)
+        #expect(found[2].label.isEmpty)
+        #expect(found[3].label == "Café am Platz" && !found[3].isStationEntrance)
+        let query = StationExits.query(near: .init(latitude: 52.51665, longitude: 13.306699))
+        #expect(query.contains("node(around:250,52.51665,13.30670)[\"railway\"=\"subway_entrance\"]"))
+        #expect(query.contains("[\"entrance\"]") && query.contains("[\"public_transport\"=\"entrance\"]"))
+        #expect(query.contains("out body"))
+    }
+
+    @Test func theExitTheWalkingPathLeavesThrough() throws {
+        let berlin = try plan("transitous-plan-berlin").itineraries
+        // Off the U7 to the palace, up the stairs to Otto-Suhr-Allee.
+        #expect(StationExits.choose(try exits(), walk: berlin[0].legs[2])?.label == "2, Otto-Suhr-Allee")
+        // Off the U7 to the M45, up the other stairs; the café door by the path is not an exit.
+        #expect(StationExits.choose(try exits(), walk: berlin[1].legs[2])?.label == "Alt-Lietzow")
+        // Nothing near the path.
+        #expect(StationExits.choose(try exits(), walk: berlin[1].legs[4]) == nil)
+    }
+
+    @Test func plainDoorsOnlyOnThePathAndOnlyWithAName() throws {
+        let walk = try plan("transitous-plan-berlin").itineraries[0].legs[2]
+        let onPath = walk.coordinates[10]
+        let door = StationExit(label: "Main door", latitude: onPath.latitude, longitude: onPath.longitude, isStationEntrance: false)
+        #expect(StationExits.choose([door], walk: walk) == door)
+        let unnamed = StationExit(label: "", latitude: onPath.latitude, longitude: onPath.longitude, isStationEntrance: true)
+        #expect(StationExits.choose([unnamed, door], walk: walk) == nil)
+        // About 15 m east of the path, which runs north here: too far for a door, close enough for a station entrance.
+        let off = StationExit(label: "B", latitude: onPath.latitude, longitude: onPath.longitude + 0.00022, isStationEntrance: true)
+        var offDoor = off
+        offDoor.isStationEntrance = false
+        #expect(StationExits.choose([offDoor], walk: walk) == nil)
+        #expect(StationExits.choose([door, off], walk: walk) == off)
+    }
+
+    @Test func onlyWalksLeavingAStation() throws {
+        let berlin = try plan("transitous-plan-berlin").itineraries[1]
+        #expect(!StationExits.applies(berlin, legIndex: 0))
+        #expect(StationExits.applies(berlin, legIndex: 2))
+        // After a bus, there is no station to leave.
+        #expect(!StationExits.applies(berlin, legIndex: 4))
+        let nyc = try plan("transitous-plan-nyc").itineraries
+        // From the bus down into the subway: not a way out.
+        #expect(!StationExits.applies(nyc[1], legIndex: 2))
+        #expect(StationExits.applies(nyc[0], legIndex: 2))
+    }
 }

@@ -48,6 +48,8 @@ struct RoutePreviewExtras: View {
     @State private var areaID: String?
     @State private var suggestion: PackRegion?
     @State private var suggestionFor: UUID?
+    @AppStorage(AppSettings.Keys.avoidVignettes) private var avoidVignettes = false
+    @AppStorage(AppSettings.Keys.avoidLowEmissionZones) private var avoidLowEmissionZones = false
 
     var body: some View {
         if let route = store.selectedRoute {
@@ -61,9 +63,13 @@ struct RoutePreviewExtras: View {
         }
     }
 
-    /// Vignette motorways and low-emission zones, with links to the rules (TomTom routes only).
+    /// Vignette motorways and low-emission zones, with links to the rules (TomTom routes only), and what the avoid settings
+    /// could not do for this route.
     @ViewBuilder
     private func restrictions(_ route: RouteOption) -> some View {
+        ForEach(RouteRestrictions.avoidanceNotes(route, avoidVignettes: avoidVignettes, avoidLowEmissionZones: avoidLowEmissionZones), id: \.self) { note in
+            Label(note, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+        }
         let countries = RouteRestrictions.vignetteCountries(route)
         if !countries.isEmpty {
             Label(RouteRestrictions.vignetteText(countries), systemImage: "ticket").foregroundStyle(.orange)

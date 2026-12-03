@@ -177,6 +177,7 @@ final class CarPlaySceneDelegate: NSObject, CPTemplateApplicationSceneDelegate {
             let vignettes = RouteRestrictions.vignetteCountries(option)
             if !vignettes.isEmpty { notes.append(RouteRestrictions.vignetteText(vignettes)) }
             if RouteRestrictions.entersLowEmissionZone(option) { notes.append(String(localized: "Enters a low-emission zone")) }
+            notes += RouteRestrictions.avoidanceNotes(option, avoidVignettes: AppSettings.avoidVignettes, avoidLowEmissionZones: AppSettings.avoidLowEmissionZones)
             let choice = CPRouteChoice(summaryVariants: [summary, distance],
                                        additionalInformationVariants: notes.isEmpty ? [time] : [time] + notes,
                                        selectionSummaryVariants: [time])

@@ -1,5 +1,6 @@
 import Combine
 import CoreLocation
+import MapKit
 import UIKit
 
 /// Something drawn on the map while guiding: a road feature, the lane sign at the next junction, the destination, or the car
@@ -21,8 +22,8 @@ struct MapMark: Identifiable, Equatable {
 }
 
 /// The lane picture standing at the junction, like a motorway gantry (Android `setLaneSign`). The providers give the lanes'
-/// arrows but not where each lane runs, so the lanes are not painted on the road itself: Android does that only where it can read
-/// the real lane lines off Mapbox's HD roads, which this map does not have.
+/// arrows but not where each lane runs: Android paints the lanes only where it can read the real lane lines off Mapbox's HD
+/// roads, which this map does not have, so `LaneHighlight` shades an estimate of them instead, on fast roads only.
 struct LaneSign: Equatable {
     var coordinate: CLLocationCoordinate2D
     var section: LaneSection
@@ -53,6 +54,87 @@ struct LaneSign: Equatable {
         let key = marked.map { $0.map { "\($0.direction)\($0.use ? "+" : "-")" }.joined(separator: ",") }.joined(separator: "|")
         return MapMark(id: "lanes-\(key)", coordinate: coordinate, image: MapMarkImages.sign(picture),
                        label: LanePolicy.advice(section, maneuver: maneuver) ?? String(localized: "Lanes"), anchorsBottom: true)
+    }
+}
+
+/// The lanes to be in, shaded on the road before a junction on fast roads. The providers give no lane lines, so this is the
+/// route line moved sideways to the middle of the recommended lanes at 3.5 m a lane: on a motorway the line runs along one
+/// carriageway, so its middle is the middle of the lanes. Lanes are listed left to right in the direction of travel, so the
+/// same holds where traffic keeps left. Drawn only when the lanes to use sit side by side and not every lane will do.
+struct LaneHighlight: Equatable {
+    var coordinates: [CLLocationCoordinate2D]
+    /// The route, stretch and offset it was drawn for: the same key is the same band, so the maps do not redraw it every fix.
+    var key: String
+
+    static func == (a: LaneHighlight, b: LaneHighlight) -> Bool { a.key == b.key }
+
+    static let laneWidth: CLLocationDistance = 3.5
+    /// Drawn as a fixed wide see-through band: roughly a lane or two wide at the guiding zoom.
+    static let width: CGFloat = 14
+    static let opacity: CGFloat = 0.42
+    static let color = UIColor.systemPurple
+
+    /// The band for the next junction: from the same distances as the lane sign (1.3 km on fast roads), up to the junction.
+    static func ahead(route: RouteOption?, update: GuidanceUpdate?) -> LaneHighlight? {
+        guard let route, let update, let sign = LaneSign.ahead(route: route, update: update),
+              let index = update.upcomingStepIndex, route.steps.indices.contains(index) else { return nil }
+        let step = route.steps[index]
+        guard NavigationStore.isFastRoad(step: step, route: route, progress: update.progress),
+              let lanes = laneOffset(sign.section, maneuver: sign.maneuver) else { return nil }
+        let end = min(sign.section.end, step.startProgress)
+        // A short section is drawn over the last 150 m before the junction at least, a long one over 1.5 km at most.
+        let start = max(0, min(max(sign.section.start, end - 1500), end - 150))
+        let line = route.coordinates(from: start, to: end)
+        guard line.count >= 2 else { return nil }
+        return LaneHighlight(coordinates: offset(line, by: lanes * laneWidth),
+                             key: "\(route.id)-\(Int(start))-\(Int(end))-\(lanes)")
+    }
+
+    /// How many lanes the middle of the lanes to use lies right of the middle of the road (negative to the left). Nil with
+    /// fewer than two lanes, when every lane will do, or when the lanes to use are not side by side.
+    static func laneOffset(_ section: LaneSection, maneuver: Maneuver) -> Double? {
+        let n = section.lanes.count
+        guard n >= 2 else { return nil }
+        let active = LanePolicy.activeLanes(section, maneuver: maneuver)
+        guard let first = active.first, let last = active.last, active.count < n, last - first + 1 == active.count else { return nil }
+        return Double(first + last) / 2 - Double(n - 1) / 2
+    }
+
+    /// A line moved sideways by `metres`, to the right of the direction of travel (to the left when negative). A corner moves
+    /// along the bisector, further on a bend, so the new line keeps the same distance from both of its sides.
+    static func offset(_ points: [CLLocationCoordinate2D], by metres: CLLocationDistance) -> [CLLocationCoordinate2D] {
+        guard points.count >= 2, metres != 0 else { return points }
+        let p = points.map(MKMapPoint.init)
+        // Map points grow to the east and to the south, so a direction (dx, dy) turned a quarter to the right is (-dy, dx).
+        let normals: [(x: Double, y: Double)?] = (0..<(p.count - 1)).map { i in
+            let dx = p[i + 1].x - p[i].x, dy = p[i + 1].y - p[i].y
+            let length = (dx * dx + dy * dy).squareRoot()
+            return length > 0 ? (-dy / length, dx / length) : nil
+        }
+        return p.indices.map { i in
+            // The sides either side of this point, passing over repeated points.
+            let before = normals[..<min(i, normals.count)].last { $0 != nil } ?? nil
+            let after = normals[min(i, normals.count)...].first { $0 != nil } ?? nil
+            var n: (x: Double, y: Double)
+            var scale = 1.0
+            switch (before, after) {
+            case let (b?, a?):
+                let sum = (x: b.x + a.x, y: b.y + a.y)
+                let length = (sum.x * sum.x + sum.y * sum.y).squareRoot()
+                if length < 1e-9 {
+                    n = a
+                } else {
+                    n = (sum.x / length, sum.y / length)
+                    // At most twice as far on a sharp bend, so a hairpin does not throw the line far out.
+                    scale = 1 / max(n.x * a.x + n.y * a.y, 0.5)
+                }
+            case let (b?, nil): n = b
+            case let (nil, a?): n = a
+            case (nil, nil): return points[i]
+            }
+            let d = metres * scale * MKMapPointsPerMeterAtLatitude(points[i].latitude)
+            return MKMapPoint(x: p[i].x + n.x * d, y: p[i].y + n.y * d).coordinate
+        }
     }
 }
 
@@ -163,6 +245,18 @@ enum MapMarkImages {
         arrow.fill()
     }
 
+    /// The entrance to drive to: a door on a blue disc with a white rim.
+    static let entrance: UIImage = renderer(CGSize(width: 30, height: 30)).image { _ in
+        UIColor.white.setFill()
+        UIBezierPath(ovalIn: CGRect(x: 0, y: 0, width: 30, height: 30)).fill()
+        UIColor.systemBlue.setFill()
+        UIBezierPath(ovalIn: CGRect(x: 2, y: 2, width: 26, height: 26)).fill()
+        let config = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        if let door = UIImage(systemName: "door.left.hand.open", withConfiguration: config)?.withTintColor(.white, renderingMode: .alwaysOriginal) {
+            door.draw(at: CGPoint(x: 15 - door.size.width / 2, y: 15 - door.size.height / 2))
+        }
+    }
+
     /// A red pin, drawn into a plain picture so SwiftUI does not tint it like a symbol.
     static let destination: UIImage = {
         let config = UIImage.SymbolConfiguration(pointSize: 30, weight: .semibold)
@@ -184,6 +278,8 @@ final class GuidanceMapModel: ObservableObject {
     /// Counts each time the overview should be fitted again: when it opens, and after a reroute.
     @Published private(set) var overviewFit = 0
     @Published private(set) var marks: [MapMark] = []
+    /// The lanes to be in before the next junction, shaded on the road, when the setting is on.
+    @Published private(set) var laneHighlight: LaneHighlight?
     @Published private(set) var viewMode = AppSettings.navigationViewMode
     @Published private(set) var buildings3D = AppSettings.buildings3D
     /// False once the map has been moved by hand, until the location button brings it back.
@@ -285,13 +381,22 @@ final class GuidanceMapModel: ObservableObject {
     private func refresh(showOverview: Bool = false) {
         let route = store.selectedRoute
         var marks: [MapMark] = []
+        var lane: LaneHighlight?
         if let route, store.phase != .idle, let end = route.coordinates.last {
-            marks.append(MapMark(id: "destination", coordinate: end, image: MapMarkImages.destination,
+            // With a separate entrance, the pin stands on the place itself and the entrance is marked where the route ends.
+            let entrance = store.destination as? EntrancePlaceItem
+            let place = entrance.map(\.building).flatMap { CLLocationCoordinate2DIsValid($0) ? $0 : nil } ?? end
+            marks.append(MapMark(id: "destination", coordinate: place, image: MapMarkImages.destination,
                                  label: store.destination?.name ?? String(localized: "Destination"), anchorsBottom: true))
+            if let entrance {
+                marks.append(MapMark(id: "entrance", coordinate: entrance.placemark.coordinate, image: MapMarkImages.entrance,
+                                     label: String(localized: "Entrance")))
+            }
         }
         if let preview = player.preview, let frame = player.frame {
             // A junction preview: the car drives through the manoeuvre with the tilted view, whatever the view setting.
             if let sign = LaneSign.ahead(route: preview.route, update: frame.update)?.mark { marks.append(sign) }
+            lane = LaneHighlight.ahead(route: preview.route, update: frame.update)
             marks.append(MapMark(id: "preview-car", coordinate: frame.coordinate, image: MapMarkImages.vehicle, label: String(localized: "Preview")))
             setOverview(nil)
             setCamera(NavigationCamera.target(location: frame.coordinate, course: frame.bearing, speed: preview.speed, route: preview.route,
@@ -304,6 +409,7 @@ final class GuidanceMapModel: ObservableObject {
                                      image: MapMarkImages.image(for: f.kind), label: f.kind.title, imageKey: f.kind.rawValue))
             }
             if let sign = LaneSign.ahead(route: route, update: store.guidance)?.mark { marks.append(sign) }
+            lane = LaneHighlight.ahead(route: route, update: store.guidance)
             if showOverview || overview != nil {
                 if overviewRouteID != route.id { overview = nil }
                 overviewRouteID = route.id
@@ -322,6 +428,8 @@ final class GuidanceMapModel: ObservableObject {
             setCamera(nil)
         }
         if marks != self.marks { self.marks = marks }
+        if !AppSettings.laneHighlight { lane = nil }
+        if lane != laneHighlight { laneHighlight = lane }
     }
 
     private func setCamera(_ target: NavigationCameraTarget?) {

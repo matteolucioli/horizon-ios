@@ -17,6 +17,7 @@ struct MapboxPhoneMap: UIViewRepresentable {
     let overview: [CLLocationCoordinate2D]?
     let overviewFit: Int
     let marks: [MapMark]
+    let laneHighlight: LaneHighlight?
     let buildings3D: Bool
     let vehicle: VehiclePose?
     let vehicleScale: Double
@@ -42,9 +43,11 @@ struct MapboxPhoneMap: UIViewRepresentable {
         view.location.dataModel = LocationDataModel(location: coordinator.locations.eraseToAnyPublisher())
         coordinator.alternatives = view.annotations.makePolylineAnnotationManager(id: "horizon-alternatives")
         coordinator.active = view.annotations.makePolylineAnnotationManager(id: "horizon-active")
+        coordinator.lane = view.annotations.makePolylineAnnotationManager(id: "horizon-lane")
         coordinator.markLayer = view.annotations.makePointAnnotationManager(id: "horizon-marks")
         coordinator.alternatives?.slot = "middle"
         coordinator.active?.slot = "middle"
+        coordinator.lane?.slot = "middle"
         coordinator.markLayer?.slot = "top"
         coordinator.markLayer?.iconAllowOverlap = true
         return view
@@ -57,6 +60,7 @@ struct MapboxPhoneMap: UIViewRepresentable {
         coordinator.applyStyle(dark: colorScheme == .dark, buildings3D: buildings3D, view: view)
         coordinator.showRoutes(routes, selected: selected, following: following, view: view)
         coordinator.show(marks: marks)
+        coordinator.show(laneHighlight: laneHighlight)
         coordinator.updatePuck(vehicle, scale: vehicleScale, tilted: following && (camera?.pitch ?? 0) > 0, view: view)
         coordinator.apply(camera: camera, following: following, view: view)
         coordinator.showOverview(overview, fit: overviewFit, view: view)
@@ -78,6 +82,7 @@ struct MapboxPhoneMap: UIViewRepresentable {
         let locations = CurrentValueSubject<[MapboxMaps.Location], Never>([])
         var alternatives: PolylineAnnotationManager?
         var active: PolylineAnnotationManager?
+        var lane: PolylineAnnotationManager?
         var markLayer: PointAnnotationManager?
         var onUserMove: (() -> Void)?
         var onFailure: (() -> Void)?
@@ -90,6 +95,7 @@ struct MapboxPhoneMap: UIViewRepresentable {
         private var selected = 0
         private var following = false
         private var markIDs: [String] = []
+        private var laneHighlight: LaneHighlight?
         private var puck: (scale: Double, model: Bool)?
         private var lastPuckFix: Date?
         private var camera: NavigationCameraTarget?
@@ -159,6 +165,18 @@ struct MapboxPhoneMap: UIViewRepresentable {
                 line.lineOpacity = index == selected ? 1 : 0.75
                 if index == selected { activeLines.append(line) } else { alternateLines.append(line) }
             }
+            // Vignette motorways and low-emission zones on the selected route, where TomTom reports them.
+            if routes.indices.contains(selected) {
+                let route = routes[selected]
+                for (n, section) in (route.vignetteSections + route.lowEmissionSections).enumerated() {
+                    let points = route.coordinates(from: section.start, to: section.end)
+                    guard points.count >= 2 else { continue }
+                    var line = PolylineAnnotation(id: "\(route.id.uuidString)-restriction-\(n)", lineCoordinates: points)
+                    line.lineWidth = 7
+                    line.lineColor = StyleColor(.systemOrange)
+                    activeLines.append(line)
+                }
+            }
             active?.lineCap = .round
             active?.lineJoin = .round
             alternatives?.lineCap = .round
@@ -185,6 +203,20 @@ struct MapboxPhoneMap: UIViewRepresentable {
                 point.iconAnchor = mark.anchorsBottom ? .bottom : .center
                 return point
             }
+        }
+
+        /// The recommended lanes ahead, a wide see-through band beside or over the route line.
+        func show(laneHighlight: LaneHighlight?) {
+            guard laneHighlight != self.laneHighlight else { return }
+            self.laneHighlight = laneHighlight
+            guard let points = laneHighlight?.coordinates, points.count >= 2 else { lane?.annotations = []; return }
+            var line = PolylineAnnotation(id: "horizon-lane", lineCoordinates: points)
+            line.lineWidth = LaneHighlight.width
+            line.lineColor = StyleColor(LaneHighlight.color)
+            line.lineOpacity = LaneHighlight.opacity
+            lane?.lineCap = .round
+            lane?.lineJoin = .round
+            lane?.annotations = [line]
         }
 
         /// The car: the bundled 3D model in the tilted view while guiding, otherwise a flat car that turns with the course.

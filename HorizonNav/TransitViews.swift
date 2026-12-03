@@ -52,7 +52,7 @@ struct TransitScreen: View {
         .sheet(isPresented: $showsTripDetails) {
             if let trip = transit.trip {
                 NavigationStack {
-                    ScrollView { TransitLegList(itinerary: trip, current: transit.legIndex, accent: accent).padding() }
+                    ScrollView { TransitLegList(itinerary: trip, current: transit.legIndex, accent: accent, exits: transit.exits).padding() }
                         .navigationTitle(transit.destinationName)
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsTripDetails = false } } }
@@ -142,7 +142,7 @@ struct TransitScreen: View {
                             }
                             ForEach(transit.shownItineraries) { itinerary in
                                 Button { transit.selected = itinerary } label: {
-                                    TransitItineraryRow(itinerary: itinerary, wins: best[itinerary.id] ?? [], accent: accent)
+                                    TransitItineraryRow(itinerary: itinerary, wins: best[itinerary.id] ?? [], accent: accent, today: transit.planIsForToday)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -181,6 +181,8 @@ struct TransitItineraryRow: View {
     let itinerary: TransitItinerary
     let wins: Set<TransitSort>
     let accent: Color
+    /// The plan is for now or today, so the row counts down to setting out.
+    var today = false
 
     var body: some View {
         let first = itinerary.transitLegs.first
@@ -191,6 +193,7 @@ struct TransitItineraryRow: View {
                 Spacer()
                 Text(TransitFormat.minutes(itinerary.duration)).font(.subheadline.weight(.semibold)).monospacedDigit()
             }
+            TransitSetOut(itinerary: itinerary, today: today, accent: accent)
             TransitLineStrip(itinerary: itinerary)
             Text(Self.facts(itinerary)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             HStack(spacing: 6) {
@@ -239,6 +242,22 @@ struct TransitItineraryRow: View {
         case .arrival: return String(localized: "Earliest")
         case .transfers: return String(localized: "Fewest changes")
         case .walking: return String(localized: "Least walking")
+        }
+    }
+}
+
+/// "Leave by 08:12 · leave in 7 min": when to set out, from the start of the first leg, counting down within the hour.
+struct TransitSetOut: View {
+    let itinerary: TransitItinerary
+    let today: Bool
+    let accent: Color
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            let soon = TransitFormat.leaveIn(itinerary, now: context.date, today: today) != nil
+            Label(TransitFormat.setOut(itinerary, now: context.date, today: today), systemImage: "figure.walk.departure")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(soon ? accent : .secondary)
         }
     }
 }
@@ -295,6 +314,7 @@ struct TransitItineraryDetail: View {
                 Text("\(TransitFormat.time(itinerary.start, zone: itinerary.legs.first?.from.timeZone ?? "")) – \(TransitFormat.time(itinerary.end, zone: itinerary.legs.last?.to.timeZone ?? "")) · \(TransitFormat.minutes(itinerary.duration))")
                     .font(.subheadline.weight(.semibold)).monospacedDigit()
             }
+            TransitSetOut(itinerary: itinerary, today: transit.planIsForToday, accent: accent)
             Text(TransitItineraryRow.facts(itinerary)).font(.caption).foregroundStyle(.secondary)
             ScrollView { TransitLegList(itinerary: itinerary, current: nil, accent: accent) }
                 .frame(maxHeight: maxHeight)
@@ -318,6 +338,8 @@ struct TransitLegList: View {
     /// The leg being followed, highlighted.
     let current: Int?
     let accent: Color
+    /// The station exit to take on a walk, by leg, while the trip is followed.
+    var exits: [Int: String] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -346,13 +368,16 @@ struct TransitLegList: View {
                     .font(.subheadline.weight(.semibold))
             } icon: { Image(systemName: "figure.walk").foregroundStyle(accent) }
             if isChange, let before, let after {
-                // Arriving and leaving platforms, where the timetable gives them.
-                let arrive = TransitFormat.platform(before.to), leave = TransitFormat.platform(after.from)
+                // Arriving and leaving platforms and levels, where the timetable gives them.
+                let arrive = TransitFormat.platformAndLevel(before.to), leave = TransitFormat.platformAndLevel(after.from)
                 if arrive != nil || leave != nil {
                     Text(Self.platformChange(arrive: arrive, leave: leave)).font(.caption)
                 }
                 Text("\(TransitFormat.minutes(after.start.timeIntervalSince(before.end))) to change")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if let exit = exits[index] {
+                Label("Exit: \(exit)", systemImage: "door.left.hand.open").font(.caption.weight(.semibold))
             }
             Text("To \(leg.to.name)").font(.caption).foregroundStyle(.secondary)
             if !leg.to.detail.isEmpty, leg.to.detail != leg.to.name {
@@ -470,6 +495,7 @@ struct TransitGuidanceHeader: View {
         let update = transit.walkUpdate
         let steps = transit.walk?.route.steps ?? []
         let index = update?.upcomingStepIndex ?? (steps.isEmpty ? nil : 0)
+        let next = transit.trip?.legs[(transit.legIndex + 1)...].first(where: \.isTransit)
         return VStack(alignment: .leading, spacing: 6) {
             if let index, steps.indices.contains(index) {
                 HStack(spacing: 13) {
@@ -484,12 +510,17 @@ struct TransitGuidanceHeader: View {
                     Spacer(minLength: 0)
                 }
             }
-            Label("Walk to \(target)", systemImage: "figure.walk").font(.subheadline)
+            Label(next.flatMap { TransitFormat.level($0.from) }.map { String(localized: "Walk to \(target) · \($0)") } ?? String(localized: "Walk to \(target)"),
+                  systemImage: "figure.walk")
+                .font(.subheadline)
+            if let exit = transit.exits[transit.legIndex] {
+                Label("Exit: \(exit)", systemImage: "door.left.hand.open").font(.subheadline.weight(.semibold))
+            }
             if let update {
                 Text("\(TransitFormat.minutes(update.remainingTime)) · \(TransitFormat.distance(update.remainingDistance))")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if let next = transit.trip?.legs[(transit.legIndex + 1)...].first(where: \.isTransit) {
+            if let next {
                 Text(String(localized: "Then \(next.line) at \(TransitFormat.time(next.start, zone: next.from.timeZone))") + (TransitFormat.delay(next).map { " (\($0))" } ?? ""))
                     .font(.caption.weight(.semibold))
             }
@@ -539,15 +570,17 @@ struct TransitGuidanceHeader: View {
             Label(problem.message, systemImage: "exclamationmark.triangle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
             if transit.findingReplacement {
                 ProgressView("Finding another trip from here").font(.caption)
-            } else if let next = transit.replacement {
-                let first = next.transitLegs.first
-                Text(first.map { String(localized: "Next: \($0.line) at \(TransitFormat.time($0.start, zone: $0.from.timeZone)) from \($0.from.name)") }
-                     ?? String(localized: "Walk from here"))
-                    .font(.subheadline)
-                Text("Arrive \(TransitFormat.time(next.end, zone: next.legs.last?.to.timeZone ?? "")) · \(TransitItineraryRow.facts(next))")
-                    .font(.caption).foregroundStyle(.secondary)
+            } else if !transit.replacements.isEmpty {
+                Text("Other trips from here").font(.caption).foregroundStyle(.secondary)
+                ForEach(transit.replacements) { next in
+                    Button { transit.acceptReplacement(next) } label: { replacementRow(next) }
+                        .buttonStyle(.plain)
+                }
+                Button("Keep my trip") { transit.keepTrip() }.buttonStyle(.bordered)
+            } else if transit.noReplacement {
+                Text("No other connection found right now").font(.subheadline)
                 HStack {
-                    Button("Take this") { transit.acceptReplacement() }.buttonStyle(.borderedProminent)
+                    Button("Retry") { transit.findReplacement(manual: true) }.buttonStyle(.borderedProminent)
                     Button("Keep my trip") { transit.keepTrip() }.buttonStyle(.bordered)
                 }
             } else {
@@ -560,6 +593,28 @@ struct TransitGuidanceHeader: View {
         .padding(11)
         .frame(maxWidth: 490, alignment: .leading)
         .transitSurface()
+    }
+
+    /// One trip offered instead: its first line, when and where it leaves, and the new arrival. Tapping it takes it.
+    private func replacementRow(_ next: TransitItinerary) -> some View {
+        let first = next.transitLegs.first
+        return HStack(spacing: 9) {
+            if let first { TransitLineBadge(leg: first) } else { Image(systemName: "figure.walk").foregroundStyle(accent) }
+            VStack(alignment: .leading, spacing: 1) {
+                Text(first.map { String(localized: "Leaves \(TransitFormat.time($0.start, zone: $0.from.timeZone)) from \($0.from.name)") + (TransitFormat.delay($0).map { " (\($0))" } ?? "") }
+                     ?? String(localized: "Walk from here"))
+                    .font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text("Arrive \(TransitFormat.time(next.end, zone: next.legs.last?.to.timeZone ?? "")) · \(TransitItineraryRow.facts(next))")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        }
+        .padding(8)
+        .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Takes this trip instead")
     }
 }
 

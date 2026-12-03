@@ -9,7 +9,7 @@ struct FeatureSheet: View {
         var id: String { rawValue }
     }
 
-    static let featureRevision = 6
+    static let featureRevision = 7
     private static let seenKey = "featureSheetRevisionSeen"
 
     /// The guide on first launch, what's new after an update with new features, otherwise nothing.
@@ -75,9 +75,15 @@ struct FeatureSheet: View {
                  detail: "Tap Download for offline in the route preview to save the map along the route. The preview says whether a routing pack covers the trip and offers the one you need."),
             Item(symbol: "ticket", title: "Vignettes and low-emission zones",
                  detail: "With a TomTom key, routes that need a motorway vignette or enter a low-emission zone are flagged in the preview and drawn in orange, with links to the rules."),
+            Item(symbol: "gauge.with.dots.needle.67percent", title: "Guidance at a glance",
+                 detail: "While driving, the turn card shows the exit number, the road and its signpost, with the lanes to use under it. Your speed and the limit sit at the bottom left, and the bar at the bottom shows the time and distance left and your arrival time, with the button that ends the route."),
+            Item(symbol: "trafficlight", title: "Road events ahead",
+                 detail: "A small list at the bottom left counts down the next traffic lights, level crossings and stop signs on your route, from OpenStreetMap. The same signs show on the map, on the phone and in CarPlay."),
+            Item(symbol: "view.3d", title: "Mapbox 3D",
+                 detail: "Add a public Mapbox token (pk.) and choose Mapbox 3D under Settings > Map for 3D buildings, live traffic lines and a 3D car in the tilted view. The view button, Zoom while driving, the route overview and junction previews work as on the other maps. If the Mapbox map cannot load, OpenStreetMap is used. Vehicle size sets how large the car is drawn."),
         ]
-        // This revision's features: last in the guide, first in what's new.
-        let newest = [
+        // The previous revision's features, still shown to anyone updating from before them.
+        let latest = [
             Item(symbol: "tram.fill", title: "Public transport",
                  detail: "Choose Transit under Where to? and pick a place. Choose Leave now, Depart at or Arrive by with a date and time; the time you chose stays at the top while you compare. Trips come from Transitous, a free community service, which receives the start, destination and time of each search."),
             Item(symbol: "arrow.up.arrow.down", title: "Compare trips",
@@ -89,18 +95,24 @@ struct FeatureSheet: View {
             Item(symbol: "bell.badge", title: "Alerts before your stop",
                  detail: "An alert is spoken and shown before your stop, and again as you arrive, also with the screen locked. Choose a number of stops or minutes, and vibration, in Settings > Public transport."),
             Item(symbol: "arrow.triangle.swap", title: "Missed or cancelled connections",
-                 detail: "If a ride is cancelled, a change becomes too short, or you miss your bus or train, a new trip from where you are is offered with its next departure and arrival time. Tap Take this to switch, or Keep my trip."),
+                 detail: "If a ride is cancelled, a change becomes too short, or you miss your bus or train, up to three new trips from where you are are offered, each with its line, departure, stop and arrival time. Tap one to switch, or Keep my trip. If none is found, tap Retry."),
             Item(symbol: "arrow.down.circle", title: "Your trip offline",
-                 detail: "The trip you start is kept on the phone with its stops, times, platforms and walks. Open it from Saved trip under Where to? with no connection; it is marked as scheduled times."),
+                 detail: "The trip you start is kept on the phone with its stops, times, platforms and walks, and with the latest live times it has seen. Open it from Saved trip under Where to? with no connection."),
         ]
-        // The previous revision's features, still shown to anyone updating from before them.
-        let latest = [
-            Item(symbol: "gauge.with.dots.needle.67percent", title: "Guidance at a glance",
-                 detail: "While driving, the turn card shows the exit number, the road and its signpost, with the lanes to use under it. Your speed and the limit sit at the bottom left, and the bar at the bottom shows the time and distance left and your arrival time, with the button that ends the route."),
-            Item(symbol: "trafficlight", title: "Road events ahead",
-                 detail: "A small list at the bottom left counts down the next traffic lights, level crossings and stop signs on your route, from OpenStreetMap. The same signs show on the map, on the phone and in CarPlay."),
-            Item(symbol: "view.3d", title: "Mapbox 3D",
-                 detail: "Add a public Mapbox token (pk.) and choose Mapbox 3D under Settings > Map for 3D buildings, live traffic lines and a 3D car in the tilted view. The view button, Zoom while driving, the route overview and junction previews work as on the other maps. If the Mapbox map cannot load, OpenStreetMap is used. Vehicle size sets how large the car is drawn."),
+        // This revision's features: last in the guide, first in what's new.
+        let newest = [
+            Item(symbol: "lock.iphone", title: "Your trip on the Lock Screen",
+                 detail: "While you follow a public transport trip, it stays on the Lock Screen and in the Dynamic Island: whether to walk, wait or ride, the line and direction, your stop and platform, and a countdown to the next departure or arrival. Turn it off in Settings > Public transport."),
+            Item(symbol: "clock.badge", title: "When to leave",
+                 detail: "Every trip shows when to leave, and within the hour how many minutes you have. A notification also tells you when you reach your destination."),
+            Item(symbol: "door.left.hand.open", title: "Levels and station exits",
+                 detail: "Changes show the level of each platform, such as Level -2. After you get off at a station, the walk shows which exit to take where OpenStreetMap maps one."),
+            Item(symbol: "nosign", title: "Avoid vignettes and low-emission zones",
+                 detail: "Turn on Avoid roads that need a vignette or Avoid low-emission zones in Settings > Routes and search. With a TomTom key, routes keep off them where they can. If a route may still need a vignette or enter a zone, the route preview says so."),
+            Item(symbol: "door.right.hand.open", title: "Entrances for more places",
+                 detail: "When you pick a museum, shop or other building, Horizon Nav looks up its main entrance on OpenStreetMap and guides you there. A blue door marks it on every map, also in CarPlay, and the pin stays on the place itself."),
+            Item(symbol: "road.lanes.curved.right", title: "Your lane on the map",
+                 detail: "On motorways, the lanes to be in before a junction are shaded on the map from about 1.3 km out. The shading is worked out from the lane arrows, so it is a guide alongside the lane sign. Turn it off in Settings with Highlight the lane on the map."),
         ]
         if kind == .guide {
             list.insert(Item(symbol: "magnifyingglass", title: "Search anywhere",
