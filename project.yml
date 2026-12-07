@@ -9,7 +9,7 @@ packages:
     from: 6.31.0
   MapboxMaps:
     url: https://github.com/mapbox/mapbox-maps-ios.git
-    exactVersion: 11.19.6
+    exactVersion: 11.32.3
   ValhallaMobile:
     url: https://github.com/Rallista/valhalla-mobile
     exactVersion: 0.6.4
